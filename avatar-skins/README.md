@@ -1,10 +1,30 @@
-# Avatar Skins (Pummel Party)
+# Avatar Skins for Pummel Party
 
-A BepInEx 5 mod for Pummel Party: players appear as their own **VRM avatars** instead of the default figure. Visual only, it changes nothing about the game. Avatars are shared between players with the mod via Steam, with host approval. Includes a converter that turns a VRChat avatar (Unity project) into a VRM.
+**Play Pummel Party as your own avatar.** A BepInEx 5 mod that replaces the default figure with your own **VRM avatar**, shared with your friends over Steam. Visual only, it changes nothing about the game.
 
-In-game texts and the converter are available in English and German (follows the system language, or set it in the config).
+![Two players with their own avatars on the win screen](docs/screenshots/win-screen.jpg)
 
-> Unofficial fan mod. Not affiliated with or endorsed by Rebuilt Games. Contains no game files and no avatar models.
+<table>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/minigame.jpg" alt="Avatar with wings and toon shading in a minigame"></td>
+    <td width="50%"><img src="docs/screenshots/results.jpg" alt="Avatar next to the default figures of players without an avatar"></td>
+  </tr>
+  <tr>
+    <td align="center"><sub>Works in minigames, with toon shading, glitter and outlines</sub></td>
+    <td align="center"><sub>Players without an avatar keep the default figure</sub></td>
+  </tr>
+</table>
+
+### Highlights
+- 🎭 **Your avatar everywhere:** lobby, board, minigames, ragdoll and result screens. It follows the figure's animations and is scaled to fit automatically.
+- 🔗 **Shared over Steam:** friends with the mod see your avatar without copying files around. The host approves new avatars with one key press.
+- ✨ **Toon shader:** rim lights, matcaps, emission, glitter and outlines, taken over from Poiyomi materials.
+- 🛠️ **Converter:** pick your VRChat Unity project and avatar in a window, switch toggles (horns, jacket …), see a preview and get a ready-to-use VRM. Runs on Windows, macOS and Linux.
+- 🌍 **English and German:** in-game texts and converter follow your system language.
+
+**[⬇ Download the latest release](https://github.com/RichtigerBot/pummelmods/releases)**
+
+> Unofficial fan mod. Not affiliated with or endorsed by Rebuilt Games. Contains no game files and no avatar models. Only use and share avatars you own and whose licence allows it.
 
 ## Installation (players)
 Download the ZIP from the releases and follow `INSTRUCTIONS.txt` inside (German: `ANLEITUNG.txt`). In short: copy the contents of `Into-the-game-folder` next to `PummelParty.exe`; on Linux/Steam Deck add the launch option `WINEDLLOVERRIDES="winhttp=n,b" %command%`.
