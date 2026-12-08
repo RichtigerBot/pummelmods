@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="src/AvatarSkins/AvatarSkins.csproj" />
+  <Project Path="tests/AvatarSkins.Tests/AvatarSkins.Tests.csproj" />
+</Solution>

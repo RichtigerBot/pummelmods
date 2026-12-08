@@ -1,0 +1,399 @@
+"""Read Unity project files (YAML) and compute the default state of a VRChat avatar.
+
+Read-only. Result: per sub-model the materials per slot (texture, colour, hue),
+hidden UDIM tiles and blendshape values, as the avatar looks without any toggles.
+"""
+from __future__ import annotations
+
+import glob
+import os
+import re
+from dataclasses import dataclass, field
+
+import yaml
+
+try:
+    _Loader = yaml.CSafeLoader
+except AttributeError:  # pragma: no cover
+    _Loader = yaml.SafeLoader
+
+_HEADER = re.compile(r"^--- !u!(\d+) &(-?\d+)(?: stripped)?\s*$", re.M)
+
+
+def parse_unity_yaml(text: str) -> dict[int, tuple[int, dict]]:
+    """fileID -> (classID, content). Content is the object under the type name (e.g. AnimatorState)."""
+    out: dict[int, tuple[int, dict]] = {}
+    heads = list(_HEADER.finditer(text))
+    for i, h in enumerate(heads):
+        body = text[h.end(): heads[i + 1].start() if i + 1 < len(heads) else len(text)]
+        doc = yaml.load(body, Loader=_Loader)
+        if isinstance(doc, dict) and len(doc) == 1:
+            doc = next(iter(doc.values()))
+        out[int(h.group(2))] = (int(h.group(1)), doc or {})
+    return out
+
+
+def load_unity_yaml(path: str) -> dict[int, tuple[int, dict]]:
+    with open(path, encoding="utf-8") as f:
+        return parse_unity_yaml(f.read())
+
+
+def read_guid(meta_path: str) -> str | None:
+    with open(meta_path, encoding="utf-8", errors="ignore") as f:
+        m = re.search(r"^guid: (\w+)", f.read(), re.M)
+    return m.group(1) if m else None
+
+
+class GuidIndex:
+    """guid -> path for all files below an Assets folder."""
+
+    def __init__(self, assets_dir: str, exts=(".mat", ".anim", ".png", ".jpg", ".jpeg", ".tga", ".psd", ".controller", ".asset", ".fbx", ".prefab")):
+        self.paths: dict[str, str] = {}
+        for meta in glob.glob(os.path.join(assets_dir, "**", "*.meta"), recursive=True):
+            target = meta[:-5]
+            if target.lower().endswith(exts):
+                g = read_guid(meta)
+                if g:
+                    self.paths[g] = target
+
+    def get(self, guid: str | None) -> str | None:
+        return self.paths.get(guid) if guid else None
+
+
+def ref_guid(ref) -> str | None:
+    return ref.get("guid") if isinstance(ref, dict) else None
+
+
+# ---------------------------------------------------------------- materials
+
+@dataclass
+class Material:
+    name: str
+    floats: dict[str, float]
+    colors: dict[str, tuple[float, float, float, float]]
+    textures: dict[str, str | None]  # property -> guid
+
+    @staticmethod
+    def from_doc(doc: dict) -> "Material":
+        props = doc.get("m_SavedProperties", {}) or {}
+
+        def flat(key):
+            res = {}
+            for entry in props.get(key, []) or []:
+                for k, v in entry.items():
+                    res[k] = v
+            return res
+
+        floats = {k: float(v) for k, v in flat("m_Floats").items()}
+        colors = {k: (float(v.get("r", 1)), float(v.get("g", 1)), float(v.get("b", 1)), float(v.get("a", 1)))
+                  for k, v in flat("m_Colors").items() if isinstance(v, dict)}
+        textures = {k: ref_guid(v.get("m_Texture")) for k, v in flat("m_TexEnvs").items() if isinstance(v, dict)}
+        return Material(doc.get("m_Name", ""), floats, colors, textures)
+
+    @staticmethod
+    def load(path: str) -> "Material":
+        docs = load_unity_yaml(path)
+        for cls, doc in docs.values():
+            if cls == 21:
+                return Material.from_doc(doc)
+        raise ValueError("no material in " + path)
+
+
+_TILE = re.compile(r"^_UDIMDiscardRow(\d)_(\d)(?:_.+)?$")
+
+
+def discarded_tiles(floats: dict[str, float]) -> list[tuple[int, int]]:
+    """Hidden UDIM tiles (row, column) when UDIM discard is on. Renamed variants (…_Hoodie) count too."""
+    if floats.get("_EnableUDIMDiscardOptions", 0) < 0.5:
+        return []
+    tiles = set()
+    for k, v in floats.items():
+        m = _TILE.match(k)
+        if m and v >= 0.5:
+            tiles.add((int(m.group(1)), int(m.group(2))))
+    return sorted(tiles)
+
+
+def fully_dissolved(floats: dict[str, float]) -> bool:
+    """Poiyomi dissolve fully dissolved (e.g. _DissolveAlpha_FishnetArm = 1)."""
+    for k, v in floats.items():
+        if re.match(r"^_DissolveAlpha(?:_.+)?$", k) and v >= 0.99:
+            return True
+    return False
+
+
+# ---------------------------------------------------------------- animations
+
+@dataclass
+class Curve:
+    path: str
+    attribute: str
+    keys: list[tuple[float, float]]
+
+    def at(self, t: float | None) -> float:
+        """Value at time t; None = end."""
+        if not self.keys:
+            return 0.0
+        if t is None or t >= self.keys[-1][0]:
+            return self.keys[-1][1]
+        if t <= self.keys[0][0]:
+            return self.keys[0][1]
+        for (t0, v0), (t1, v1) in zip(self.keys, self.keys[1:]):
+            if t0 <= t <= t1:
+                return v0 if t1 == t0 else v0 + (v1 - v0) * (t - t0) / (t1 - t0)
+        return self.keys[-1][1]
+
+
+@dataclass
+class Clip:
+    name: str
+    curves: list[Curve]
+
+    @property
+    def length(self) -> float:
+        return max((c.keys[-1][0] for c in self.curves if c.keys), default=0.0)
+
+    @staticmethod
+    def from_doc(doc: dict) -> "Clip":
+        curves = []
+        for fc in doc.get("m_FloatCurves", []) or []:
+            keys = [(float(k["time"]), float(k["value"])) for k in (fc.get("curve", {}) or {}).get("m_Curve", []) or []]
+            curves.append(Curve(str(fc.get("path", "")), str(fc.get("attribute", "")), keys))
+        return Clip(doc.get("m_Name", ""), curves)
+
+    @staticmethod
+    def load(path: str) -> "Clip":
+        for cls, doc in load_unity_yaml(path).values():
+            if cls == 74:
+                return Clip.from_doc(doc)
+        raise ValueError("no AnimationClip in " + path)
+
+    def sample(self, normalized: float | None) -> dict[tuple[str, str], float]:
+        """normalized: 0..1 (fraction of the length), None = end."""
+        t = None if normalized is None else normalized * self.length
+        return {(c.path, c.attribute): c.at(t) for c in self.curves}
+
+
+# ---------------------------------------------------------------- animator controller
+
+# AnimatorConditionMode
+IF, IFNOT, GREATER, LESS, EQUALS, NOTEQUAL = 1, 2, 3, 4, 6, 7
+
+
+def blend(a: dict, b: dict, w: float) -> dict:
+    """Linear blend of two result dicts (w=0 → a, w=1 → b); missing keys taken from the other."""
+    out = {}
+    for k in set(a) | set(b):
+        if k in a and k in b:
+            out[k] = a[k] + (b[k] - a[k]) * w
+        else:
+            out[k] = a.get(k, b.get(k))
+    return out
+
+
+def condition_holds(mode: int, value: float, threshold: float) -> bool:
+    if mode == IF:
+        return value != 0
+    if mode == IFNOT:
+        return value == 0
+    if mode == GREATER:
+        return value > threshold
+    if mode == LESS:
+        return value < threshold
+    if mode == EQUALS:
+        return value == threshold
+    if mode == NOTEQUAL:
+        return value != threshold
+    return False
+
+
+class Controller:
+    """Evaluates an animator controller for fixed parameter values (final state after settling)."""
+
+    def __init__(self, docs: dict[int, tuple[int, dict]], clip_loader):
+        self.docs = docs
+        self.clip_loader = clip_loader  # guid -> Clip | None
+        ctrl = next(doc for cls, doc in docs.values() if cls == 91)
+        self.layers = ctrl.get("m_AnimatorLayers", []) or []
+        self.defaults = {}
+        for p in ctrl.get("m_AnimatorParameters", []) or []:
+            t = p.get("m_Type")
+            if t == 1:
+                v = float(p.get("m_DefaultFloat", 0))
+            elif t == 3:
+                v = float(p.get("m_DefaultInt", 0))
+            else:
+                v = 1.0 if p.get("m_DefaultBool") else 0.0
+            self.defaults[p.get("m_Name")] = v
+
+    def _obj(self, ref):
+        if not isinstance(ref, dict):
+            return None
+        fid = ref.get("fileID")
+        if not fid:
+            return None
+        return self.docs.get(int(fid), (None, None))[1]
+
+    def _conds_ok(self, transition: dict, params: dict) -> bool:
+        conds = transition.get("m_Conditions", []) or []
+        if not conds:
+            return False  # exit-time transitions only: do not follow (no loops)
+        for c in conds:
+            v = params.get(c.get("m_ConditionEvent"), 0.0)
+            if not condition_holds(int(c.get("m_ConditionMode", 0)), float(v), float(c.get("m_EventTreshold", 0))):
+                return False
+        return True
+
+    def _resolve_state(self, sm: dict, params: dict):
+        """Target state when entering a state machine (entry transitions, otherwise default)."""
+        for tref in sm.get("m_EntryTransitions", []) or []:
+            tr = self._obj(tref)
+            if tr and self._conds_ok(tr, params):
+                return self._dest(tr, params)
+        dst = self._obj(sm.get("m_DefaultState"))
+        return dst
+
+    def _dest(self, tr: dict, params: dict):
+        st = self._obj(tr.get("m_DstState"))
+        if st:
+            return st
+        sub = self._obj(tr.get("m_DstStateMachine"))
+        if sub:
+            return self._resolve_state(sub, params)
+        return None
+
+    def layer_state(self, layer: dict, params: dict) -> dict | None:
+        sm = self._obj(layer.get("m_StateMachine"))
+        if not sm:
+            return None
+        any_trs = [self._obj(r) for r in sm.get("m_AnyStateTransitions", []) or []]
+        state = self._resolve_state(sm, params)
+        for _ in range(16):
+            nxt = None
+            for tr in any_trs:
+                if tr and self._conds_ok(tr, params):
+                    cand = self._dest(tr, params)
+                    if cand is not None and cand is not state:
+                        nxt = cand
+                        break
+            if nxt is None and state is not None:
+                for tref in state.get("m_Transitions", []) or []:
+                    tr = self._obj(tref)
+                    if tr and self._conds_ok(tr, params):
+                        nxt = self._dest(tr, params)
+                        break
+            if nxt is None or nxt is state:
+                break
+            state = nxt
+        return state
+
+    def _motion_values(self, motion_ref, params: dict, speed: float, time_param: str | None) -> dict:
+        guid = ref_guid(motion_ref)
+        if guid:
+            clip = self.clip_loader(guid)
+            if clip is None:
+                return {}
+            if time_param is not None:
+                return clip.sample(max(0.0, min(1.0, params.get(time_param, 0.0))))
+            return clip.sample(None if speed >= 0 else 0.0)
+        tree = self._obj(motion_ref)
+        if not tree:
+            return {}
+        children = tree.get("m_Childs", []) or []
+        btype = int(tree.get("m_BlendType", 0))
+        result: dict = {}
+        if btype == 4:  # Direct
+            for ch in children:
+                w = params.get(ch.get("m_DirectBlendParameter"), 0.0)
+                if w > 0.5:
+                    result.update(self._motion_values(ch.get("m_Motion"), params, speed, None))
+            return result
+        if btype == 0 and children:  # 1D: linear between the two neighbours
+            v = params.get(tree.get("m_BlendParameter"), 0.0)
+            kids = sorted(children, key=lambda ch: float(ch.get("m_Threshold", 0)))
+            ths = [float(ch.get("m_Threshold", 0)) for ch in kids]
+            if v <= ths[0]:
+                return self._motion_values(kids[0].get("m_Motion"), params, speed, None)
+            if v >= ths[-1]:
+                return self._motion_values(kids[-1].get("m_Motion"), params, speed, None)
+            for i in range(len(kids) - 1):
+                if ths[i] <= v <= ths[i + 1]:
+                    w = 0.0 if ths[i + 1] == ths[i] else (v - ths[i]) / (ths[i + 1] - ths[i])
+                    a = self._motion_values(kids[i].get("m_Motion"), params, speed, None)
+                    b = self._motion_values(kids[i + 1].get("m_Motion"), params, speed, None)
+                    return blend(a, b, w)
+        if children:  # 2D etc.: first child
+            return self._motion_values(children[0].get("m_Motion"), params, speed, None)
+        return result
+
+    def evaluate(self, overrides: dict | None = None) -> dict[tuple[str, str], float]:
+        params = dict(self.defaults)
+        params.update(overrides or {})
+        values: dict[tuple[str, str], float] = {}
+        for layer in self.layers:
+            state = self.layer_state(layer, params)
+            if not state:
+                continue
+            tp = state.get("m_TimeParameter") if state.get("m_TimeParameterActive") else None
+            values.update(self._motion_values(state.get("m_Motion"), params, float(state.get("m_Speed", 1)), tp))
+        return values
+
+
+def expression_defaults(docs: dict[int, tuple[int, dict]]) -> dict[str, float]:
+    """Default values from VRCExpressionParameters (MonoBehaviour with 'parameters')."""
+    for _, doc in docs.values():
+        if isinstance(doc, dict) and isinstance(doc.get("parameters"), list):
+            return {p["name"]: float(p.get("defaultValue", 0)) for p in doc["parameters"] if p.get("name")}
+    return {}
+
+
+# ---------------------------------------------------------------- prefab overrides
+
+_MAT_SLOT = re.compile(r"^m_Materials\.Array\.data\[(\d+)\]$")
+_SHAPE = re.compile(r"^m_BlendShapeWeights\.Array\.data\[(\d+)\]$")
+
+
+@dataclass
+class RendererOverrides:
+    materials: dict[int, str] = field(default_factory=dict)  # slot -> material guid
+    blendshapes: dict[int, float] = field(default_factory=dict)  # index -> value
+
+
+def prefab_renderer_overrides(docs: dict[int, tuple[int, dict]], source_guid: str) -> dict[int, RendererOverrides]:
+    """Overrides of a prefab instance (model with source_guid), grouped by target fileID."""
+    res: dict[int, RendererOverrides] = {}
+    for cls, doc in docs.values():
+        if cls != 1001:
+            continue
+        mod = doc.get("m_Modification", {}) or {}
+        src = ref_guid(doc.get("m_SourcePrefab"))
+        if src != source_guid:
+            continue
+        for m in mod.get("m_Modifications", []) or []:
+            tgt = int((m.get("target") or {}).get("fileID", 0))
+            path = str(m.get("propertyPath", ""))
+            mm = _MAT_SLOT.match(path)
+            sm = _SHAPE.match(path)
+            if mm:
+                res.setdefault(tgt, RendererOverrides()).materials[int(mm.group(1))] = ref_guid(m.get("objectReference"))
+            elif sm:
+                res.setdefault(tgt, RendererOverrides()).blendshapes[int(sm.group(1))] = float(m.get("value") or 0)
+    return res
+
+
+# ---------------------------------------------------------------- hue
+
+def hue_shift_amount(floats: dict[str, float], anim: dict[str, float]) -> float:
+    """Poiyomi hue shift of the main texture (0..1 = one turn), 0 when off."""
+    def val(name):
+        for k, v in anim.items():
+            if k == name or k.startswith(name + "_"):
+                return v
+        for k, v in floats.items():
+            if k == name or k.startswith(name + "_"):
+                return v
+        return 0.0
+
+    if val("_MainHueShiftToggle") < 0.5:
+        return 0.0
+    return val("_MainHueShift") % 1.0

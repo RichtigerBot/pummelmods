@@ -1,0 +1,68 @@
+Avatar Skins für Pummel Party – Anleitung
+=========================================
+
+Was ist das?
+  Ein Mod, der eigene VRM-Avatare statt der Standardfigur anzeigt. Nur Optik, kein Einfluss
+  aufs Spiel. Spieler mit dem Mod teilen ihre Avatare über Steam: In der Lobby werden sie
+  automatisch übertragen und angezeigt, sobald der Host sie freigegeben hat.
+
+1. Installieren
+---------------
+  a) Spielordner öffnen:
+     Steam > Bibliothek > Rechtsklick auf "Pummel Party" > Verwalten > Lokale Dateien durchsuchen.
+     Dort liegt "PummelParty.exe".
+
+  b) Den INHALT des Ordners "Into-the-game-folder" aus diesem ZIP in den Spielordner kopieren,
+     also neben "PummelParty.exe". Ist BepInEx schon installiert (z. B. durch einen anderen
+     Mod), reicht der Ordner "BepInEx\plugins\AvatarSkins"; vorhandene Dateien nicht ersetzen.
+
+  c) Nur Linux / Steam Deck (Proton): In Steam Rechtsklick auf "Pummel Party" >
+     Eigenschaften > Allgemein > Startoptionen und genau das eintragen:
+         WINEDLLOVERRIDES="winhttp=n,b" %command%
+     Unter Windows entfällt dieser Schritt.
+
+  d) Spiel starten. Beim ersten Start legt BepInEx einige Ordner an, das dauert etwas länger.
+
+2. Avatare teilen
+-----------------
+  - Eigenen Avatar teilen: Avatar wählen (siehe 3.), in eine Lobby gehen und F6 drücken.
+    Damit bestätigst du, dass du ihn verteilen darfst. Gilt danach für diese Datei immer.
+  - Als Host: Neue Avatare der Mitspieler fragt eine Abfrage oben in der Mitte ab.
+    Annehmen (F6) oder Ablehnen (Strg+F6), per Knopf oder Taste. Bis dahin sehen alle
+    die Standardfigur; mit "Vorschau" siehst nur du ihn vorab.
+    Gleiche Dateien in deinem eigenen Avatar-Ordner und vertraute Steam-IDs
+    (F4-Fenster, Schalter "Vertrauen") werden ohne Rückfrage freigegeben.
+  - Geladene Avatare liegen in BepInEx\data\avatar-skins\cache und werden nur einmal übertragen.
+  - F4: Statusfenster mit allen Mitspielern, Ladefortschritt, Freigaben und Reglern für die
+    Einstellungen deines Avatars (Größe, Helligkeit, Hut usw.). Gilt sofort bei allen.
+  - Einstellungen zählen nur in der Lobby; in der Partie bleibt der Stand vom Spielstart.
+    Der Host kann Änderungen während der Partie im F4-Fenster erlauben.
+    Sonst sind die Regler im F4-Fenster während der Partie gesperrt.
+  - Einstellungen je Avatar: neben die VRM eine Textdatei mit gleichem Namen und Endung .json
+    legen, z. B. Split.json:
+        { "scale": 1.1, "brightness": 0.7, "hideCape": false }
+    Mögliche Felder: scale, brightness, shading, hatScale (Standard 0.45),
+    hatHeight (Standard 1.0, größer = höher), hideHat, hideCape.
+    Alte deutsche Felder (groesse, helligkeit, ...) werden weiter gelesen.
+    Am einfachsten im F4-Fenster mit den Reglern einstellen.
+  - Bei Problemen BepInEx\LogOutput.log schicken (Zeilen mit "[Sync]").
+
+3. Eigener Avatar (optional)
+----------------------------
+  Eine .vrm-Datei nach BepInEx\data\avatar-skins legen. In
+  BepInEx\config\avatarskins.pummelparty.cfg bei "OwnAvatar = " den Dateinamen eintragen
+  oder im Spiel mit F7 durchschalten. F8 schaltet die Avatare aus und ein.
+  Sprache der Texte im Spiel: "Language = auto" (folgt der Systemsprache), "de" oder "en".
+  Die Config-Namen sind ab 0.5.0 englisch. Eine alte Config wird beim ersten Start
+  automatisch übernommen, du musst nichts ändern.
+
+4. Eigenen Avatar aus VRChat umwandeln (optional)
+-------------------------------------------------
+  Im Ordner "Converter" liegt ein Programm, das deinen Avatar aus dem VRChat-Unity-Projekt
+  in eine .vrm umwandelt (Projekt und Avatar im Fenster wählen). Details: Converter\KONVERTER.txt
+
+Entfernen
+---------
+  Den Ordner "BepInEx\plugins\AvatarSkins" löschen. Für BepInEx komplett: "winhttp.dll",
+  "doorstop_config.ini", ".doorstop_version", "changelog.txt" und den Ordner "BepInEx" löschen
+  und unter Linux die Startoption wieder entfernen.

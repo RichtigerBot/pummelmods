@@ -1,0 +1,10 @@
+<Project>
+  <PropertyGroup>
+    <LangVersion>latest</LangVersion>
+    <Nullable>disable</Nullable>
+    <Deterministic>true</Deterministic>
+    <!-- Game folder; override with -p:GameDir=... or the GameDir environment variable -->
+    <GameDir Condition="'$(GameDir)' == ''">$(HOME)/.local/share/Steam/steamapps/common/Pummel Party</GameDir>
+    <GameManaged>$(GameDir)/PummelParty_Data/Managed</GameManaged>
+  </PropertyGroup>
+</Project>

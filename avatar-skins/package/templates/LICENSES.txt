@@ -1,0 +1,19 @@
+Licences of the included parts
+==============================
+
+Avatar Skins (Pummel Party)
+  Unofficial fan mod. Shows custom VRM avatars, visual only. Contains no avatar models.
+  Licence: MIT. Source: https://github.com/RichtigerBot/pummelmods
+
+BepInEx 5 (mod loader)
+  https://github.com/BepInEx/BepInEx
+  Licence: LGPL-2.1. Source code and licence text: https://github.com/BepInEx/BepInEx
+
+Libraries shipped with BepInEx:
+  HarmonyX       – MIT       – https://github.com/BepInEx/HarmonyX
+  MonoMod        – MIT       – https://github.com/MonoMod/MonoMod
+  Mono.Cecil     – MIT       – https://github.com/jbevain/cecil
+  UnityDoorstop  – LGPL-2.1  – https://github.com/NeighTools/UnityDoorstop
+
+Pummel Party is a game by Rebuilt Games. This package contains no files of the game and is not
+affiliated with or endorsed by Rebuilt Games.
