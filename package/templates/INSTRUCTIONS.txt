@@ -1,0 +1,66 @@
+Avatar Skins for Pummel Party – Instructions
+============================================
+(Deutsche Anleitung: ANLEITUNG.txt)
+
+What is this?
+  A mod that shows custom VRM avatars instead of the default figure. Visual only, no effect
+  on the game. Players with the mod share their avatars via Steam: in the lobby they are
+  transferred automatically and shown as soon as the host has approved them.
+
+1. Install
+----------
+  a) Open the game folder:
+     Steam > Library > right-click "Pummel Party" > Manage > Browse local files.
+     "PummelParty.exe" is in there.
+
+  b) Copy the CONTENTS of the folder "Into-the-game-folder" from this ZIP into the game folder,
+     next to "PummelParty.exe". If BepInEx is already installed (e.g. by another mod), the
+     folder "BepInEx\plugins\AvatarSkins" is enough; do not replace existing files.
+
+  c) Linux / Steam Deck (Proton) only: in Steam right-click "Pummel Party" >
+     Properties > General > Launch options and enter exactly:
+         WINEDLLOVERRIDES="winhttp=n,b" %command%
+     Not needed on Windows.
+
+  d) Start the game. On the first start BepInEx creates some folders, which takes a bit longer.
+
+2. Sharing avatars
+------------------
+  - Share your own avatar: choose an avatar (see 3.), join a lobby and press F6.
+    This confirms that you may distribute it. It then applies to this file for good.
+  - As host: new avatars of other players are shown in a prompt at the top centre.
+    Accept (F6) or Reject (Ctrl+F6), by button or key. Until then everyone sees the
+    default figure; with "Preview" only you see it beforehand.
+    Identical files in your own avatar folder and trusted Steam IDs
+    (F4 window, "Trust" switch) are approved without asking.
+  - Loaded avatars are stored in BepInEx\data\avatar-skins\cache and transferred only once.
+  - F4: status window with all players, loading progress, approvals and sliders for the
+    settings of your avatar (scale, brightness, hat etc.). Applies for everyone at once.
+  - Settings only count in the lobby; during a match the state from the match start stays.
+    The host can allow changes during the match in the F4 window.
+    Otherwise the sliders in the F4 window are locked during the match.
+  - Settings per avatar: put a text file with the same name and the extension .json next to
+    the VRM, e.g. Split.json:
+        { "scale": 1.1, "brightness": 0.7, "hideCape": false }
+    Possible fields: scale, brightness, shading, hatScale (default 0.45),
+    hatHeight (default 1.0, larger = higher), hideHat, hideCape.
+    Easiest: set them with the sliders in the F4 window.
+  - If something goes wrong, send BepInEx\LogOutput.log (lines with "[Sync]").
+
+3. Your own avatar (optional)
+-----------------------------
+  Put a .vrm file into BepInEx\data\avatar-skins. In
+  BepInEx\config\avatarskins.pummelparty.cfg enter the file name at "OwnAvatar = "
+  or cycle through the files in the game with F7. F8 turns the avatars off and on.
+  Language of the in-game texts: "Language = auto" (follows the system language), "en" or "de".
+
+4. Convert your own avatar from VRChat (optional)
+-------------------------------------------------
+  The folder "Converter" contains a program that converts your avatar from the VRChat Unity
+  project into a .vrm (choose project and avatar in a window). Details: Converter\CONVERTER.txt
+
+Uninstall
+---------
+  Delete the folder "BepInEx\plugins\AvatarSkins". To remove BepInEx completely: delete
+  "winhttp.dll", "doorstop_config.ini", ".doorstop_version", "changelog.txt" and the folder
+  "BepInEx", and on Linux remove the launch option again.

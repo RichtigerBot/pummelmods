@@ -1,0 +1,14 @@
+aufgaben/
+bin/
+obj/
+dist/
+# Avatar models and conversion results are licensed content, never commit them
+*.vrm
+*.glb
+*.fbx
+out/
+__pycache__/
+
+# local planning and personal configs
+CLAUDE.md
+tools/avatars/

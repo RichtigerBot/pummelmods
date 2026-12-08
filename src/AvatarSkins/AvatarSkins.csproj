@@ -1,0 +1,50 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- BepInEx 5 plugin: show your own VRM avatars instead of the default figure. Visual only. -->
+  <PropertyGroup>
+    <TargetFramework>net472</TargetFramework>
+    <AssemblyName>AvatarSkins</AssemblyName>
+    <RootNamespace>AvatarSkins</RootNamespace>
+    <Version>0.6.0</Version>
+    <BepInExPluginGuid>avatarskins.pummelparty</BepInExPluginGuid>
+    <BepInExPluginName>Avatar Skins (Pummel Party)</BepInExPluginName>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <PluginInstallDir>$(GameDir)/BepInEx/plugins/AvatarSkins</PluginInstallDir>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="BepInEx.Core" Version="5.4.21" IncludeAssets="compile" PrivateAssets="all" />
+    <PackageReference Include="BepInEx.PluginInfoProps" Version="2.1.0" PrivateAssets="all" />
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
+  </ItemGroup>
+
+  <!-- Game DLLs straight from the installation; never end up in the repo or the output folder -->
+  <ItemGroup>
+    <Reference Include="Assembly-CSharp"><HintPath>$(GameManaged)/Assembly-CSharp.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="UnityEngine"><HintPath>$(GameManaged)/UnityEngine.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="UnityEngine.CoreModule"><HintPath>$(GameManaged)/UnityEngine.CoreModule.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="UnityEngine.IMGUIModule"><HintPath>$(GameManaged)/UnityEngine.IMGUIModule.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="UnityEngine.InputLegacyModule"><HintPath>$(GameManaged)/UnityEngine.InputLegacyModule.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="UnityEngine.TextRenderingModule"><HintPath>$(GameManaged)/UnityEngine.TextRenderingModule.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="UnityEngine.AnimationModule"><HintPath>$(GameManaged)/UnityEngine.AnimationModule.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="UnityEngine.ImageConversionModule"><HintPath>$(GameManaged)/UnityEngine.ImageConversionModule.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="UnityEngine.AssetBundleModule"><HintPath>$(GameManaged)/UnityEngine.AssetBundleModule.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="UnityEngine.ClothModule"><HintPath>$(GameManaged)/UnityEngine.ClothModule.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Newtonsoft.Json"><HintPath>$(GameManaged)/Newtonsoft.Json.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="com.rlabrecque.steamworks.net"><HintPath>$(GameManaged)/com.rlabrecque.steamworks.net.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="UnityEngine.UI"><HintPath>$(GameManaged)/UnityEngine.UI.dll</HintPath><Private>false</Private></Reference>
+  </ItemGroup>
+
+  <Target Name="CheckGameDir" BeforeTargets="ResolveAssemblyReferences">
+    <Error Condition="!Exists('$(GameManaged)/Assembly-CSharp.dll')" Text="Game DLLs not found under '$(GameManaged)'. Set GameDir with -p:GameDir=..." />
+  </Target>
+
+  <!-- Only when called explicitly: dotnet build src/AvatarSkins -t:InstallPlugin -->
+  <Target Name="InstallPlugin" DependsOnTargets="Build">
+    <Error Condition="!Exists('$(GameDir)/BepInEx/core/BepInEx.dll')" Text="BepInEx is not installed in '$(GameDir)'." />
+    <MakeDir Directories="$(PluginInstallDir)" />
+    <Copy SourceFiles="$(OutputPath)AvatarSkins.dll" DestinationFolder="$(PluginInstallDir)" />
+    <!-- Shader bundle from tools/build_shaders.sh, if built -->
+    <Copy Condition="Exists('$(MSBuildThisFileDirectory)../../out/avatarskins.shaders')" SourceFiles="$(MSBuildThisFileDirectory)../../out/avatarskins.shaders" DestinationFolder="$(PluginInstallDir)" />
+    <Message Importance="high" Text="Installed to $(PluginInstallDir)" />
+  </Target>
+</Project>

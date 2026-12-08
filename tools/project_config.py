@@ -1,0 +1,504 @@
+"""Find an avatar in a VRChat Unity project and create the build spec (avatar config) without manual work.
+
+Usage: python3 project_config.py <unity project> <out.json> [--avatar TEXT] [--name NAME] [--hide MAT ...]
+                                 [--scale F] [--set PARAM=VALUE ...] [--list]
+
+Steps (read-only):
+1. Avatar candidates: scene instances with a blueprintId (uploaded) before prefabs with a VRCAvatarDescriptor.
+2. Follow the prefab chain down to the FBX; map material and blendshape overrides of all levels onto the
+   FBX objects (the outer level wins).
+3. Read the FBX itself: mesh objects, material slots in Unity order, blendshape count.
+4. Assign override targets (fileIDs) to the meshes (via material names and slot/blendshape count).
+5. Materials per slot: override, else externalObjects of the FBX meta, else a .mat with the same name.
+"""
+from __future__ import annotations
+
+import argparse
+import glob
+import json
+import os
+import re
+import sys
+
+from fbx_reader import FbxScene
+from unity_assets import GuidIndex, load_unity_yaml, read_guid, ref_guid
+
+_MAT_SLOT = re.compile(r"^m_Materials\.Array\.data\[(\d+)\]$")
+_SHAPE = re.compile(r"^m_BlendShapeWeights\.Array\.data\[(\d+)\]$")
+EXTS = (".mat", ".anim", ".png", ".jpg", ".jpeg", ".tga", ".psd", ".controller", ".asset", ".fbx", ".prefab", ".unity")
+
+
+def norm(name: str | None) -> str:
+    return re.sub(r"[^a-z0-9]", "", (name or "").lower())
+
+
+class Overrides:
+    """Overrides per FBX object (fileID): material slots and blendshape weights."""
+
+    def __init__(self):
+        self.materials: dict[int, dict[int, str | None]] = {}
+        self.blendshapes: dict[int, dict[int, float]] = {}
+
+    def merge(self, other: "Overrides"):
+        for fid, m in other.materials.items():
+            self.materials.setdefault(fid, {}).update(m)
+        for fid, b in other.blendshapes.items():
+            self.blendshapes.setdefault(fid, {}).update(b)
+
+    def targets(self) -> set[int]:
+        return set(self.materials) | set(self.blendshapes)
+
+
+class Project:
+    def __init__(self, root: str):
+        self.assets = root if os.path.basename(os.path.normpath(root)) == "Assets" else os.path.join(root, "Assets")
+        if not os.path.isdir(self.assets):
+            raise SystemExit(f"No Assets folder in {root}")
+        self.idx = GuidIndex(self.assets, EXTS)
+        self._docs: dict[str, dict] = {}
+
+    def docs(self, path: str) -> dict:
+        if path not in self._docs:
+            self._docs[path] = load_unity_yaml(path)
+        return self._docs[path]
+
+    def guid_of(self, path: str) -> str | None:
+        return read_guid(path + ".meta")
+
+    # ------------------------------------------------------------ prefab chains
+
+    def source_chain_fbx(self, guid: str | None, depth=0) -> str | None:
+        """Path of the FBX a prefab (guid) is ultimately based on."""
+        p = self.idx.get(guid)
+        if not p or depth > 10:
+            return None
+        if p.lower().endswith(".fbx"):
+            return p
+        if not p.lower().endswith(".prefab"):
+            return None
+        for fid, inst in self.instances(p):
+            fbx = self.source_chain_fbx(ref_guid(inst.get("m_SourcePrefab")), depth + 1)
+            if fbx and self.is_humanoid(fbx):
+                return fbx
+        return None
+
+    def instances(self, path: str):
+        return [(fid, doc) for fid, (cls, doc) in self.docs(path).items() if cls == 1001]
+
+    def is_humanoid(self, fbx: str) -> bool:
+        try:
+            with open(fbx + ".meta", encoding="utf-8", errors="ignore") as f:
+                txt = f.read()
+        except OSError:
+            return False
+        return "humanName: Hips" in txt
+
+    def map_to_fbx(self, guid: str, fid: int, fbx_guid: str, depth=0) -> int | None:
+        """fileID of an object in prefab guid -> fileID in the FBX (via m_CorrespondingSourceObject)."""
+        if guid == fbx_guid:
+            return fid
+        p = self.idx.get(guid)
+        if not p or not p.lower().endswith(".prefab") or depth > 10:
+            return None
+        entry = self.docs(p).get(fid)
+        if not entry:
+            return None
+        src = entry[1].get("m_CorrespondingSourceObject") or {}
+        g, f = ref_guid(src), int(src.get("fileID", 0) or 0)
+        if not g or not f:
+            return None
+        return self.map_to_fbx(g, f, fbx_guid, depth + 1)
+
+    def instance_overrides(self, inst: dict, fbx_guid: str, depth=0) -> Overrides:
+        """Overrides of a prefab instance including all inner levels, mapped to FBX fileIDs."""
+        res = Overrides()
+        src = ref_guid(inst.get("m_SourcePrefab"))
+        p = self.idx.get(src)
+        if p and p.lower().endswith(".prefab") and depth < 10:
+            for _, inner in self.instances(p):
+                if self.source_chain_fbx(ref_guid(inner.get("m_SourcePrefab"))) or ref_guid(inner.get("m_SourcePrefab")) == fbx_guid:
+                    res.merge(self.instance_overrides(inner, fbx_guid, depth + 1))
+        own = Overrides()
+        for m in (inst.get("m_Modification") or {}).get("m_Modifications", []) or []:
+            tgt = m.get("target") or {}
+            fid = self.map_to_fbx(ref_guid(tgt) or src, int(tgt.get("fileID", 0) or 0), fbx_guid)
+            if fid is None:
+                continue
+            path = str(m.get("propertyPath", ""))
+            mm, sm = _MAT_SLOT.match(path), _SHAPE.match(path)
+            if mm:
+                own.materials.setdefault(fid, {})[int(mm.group(1))] = ref_guid(m.get("objectReference"))
+            elif sm:
+                own.blendshapes.setdefault(fid, {})[int(sm.group(1))] = float(m.get("value") or 0)
+        res.merge(own)
+        return res
+
+    # ------------------------------------------------------------ avatar descriptor
+
+    @staticmethod
+    def descriptor(docs: dict) -> dict | None:
+        for cls, doc in docs.values():
+            if cls == 114 and isinstance(doc, dict) and "expressionParameters" in doc:
+                return doc
+        return None
+
+    def candidates(self) -> list[dict]:
+        """Avatar candidates, best first: every prefab instance with a VRCAvatarDescriptor (in a scene or prefab),
+        plus scene instances of prefabs that contain a descriptor."""
+        res = []
+        desc_prefabs: dict[str, dict] = {}
+        files = sorted(glob.glob(os.path.join(self.assets, "**", "*.prefab"), recursive=True)) + \
+            sorted(glob.glob(os.path.join(self.assets, "**", "*.unity"), recursive=True))
+        texts = {}
+        for path in files:
+            try:
+                with open(path, encoding="utf-8", errors="ignore") as f:
+                    texts[path] = f.read()
+            except OSError:
+                pass
+        # 1) descriptors directly in files
+        for path, txt in texts.items():
+            if "expressionParameters:" not in txt:
+                continue
+            try:
+                docs = self.docs(path)
+            except Exception:
+                continue
+            for fid, (cls, d) in docs.items():
+                if cls != 114 or not isinstance(d, dict) or "expressionParameters" not in d:
+                    continue
+                go = int((d.get("m_GameObject") or {}).get("fileID", 0) or 0)
+                godoc = docs.get(go, (0, {}))[1]
+                inst_fid = int((godoc.get("m_PrefabInstance") or {}).get("fileID", 0) or 0)
+                inst = docs[inst_fid][1] if inst_fid in docs else {}
+                if inst_fid not in docs:
+                    inst_fid = None  # unpacked avatar: objects are directly in the file
+                mods = (inst.get("m_Modification") or {}).get("m_Modifications", []) or []
+                bp = next((str(dd.get("blueprintId") or "") for c2, dd in docs.values()
+                           if c2 == 114 and isinstance(dd, dict) and "blueprintId" in dd
+                           and int((dd.get("m_GameObject") or {}).get("fileID", 0) or 0) == go), "")
+                bp = bp or next((str(m.get("value") or "") for m in mods if m.get("propertyPath") == "blueprintId"), "")
+                name = next((str(m.get("value") or "") for m in mods if m.get("propertyPath") == "m_Name"), "")
+                name = name or str(godoc.get("m_Name") or "")
+                c = {"file": path, "instance": inst_fid, "gameobject": go, "descriptor": d, "blueprint": bp,
+                     "label": name or os.path.splitext(os.path.basename(path))[0]}
+                res.append(c)
+                if path.lower().endswith(".prefab"):
+                    desc_prefabs[self.guid_of(path)] = c
+        # 2) scene instances of descriptor prefabs
+        for path, txt in texts.items():
+            if not path.lower().endswith(".unity") or not any(g and g in txt for g in desc_prefabs):
+                continue
+            for fid, inst in self.instances(path):
+                inner = desc_prefabs.get(ref_guid(inst.get("m_SourcePrefab")))
+                if not inner or inner["instance"] is None:
+                    continue
+                mods = (inst.get("m_Modification") or {}).get("m_Modifications", []) or []
+                bp = next((str(m.get("value") or "") for m in mods if m.get("propertyPath") == "blueprintId"), "")
+                name = next((str(m.get("value") or "") for m in mods if m.get("propertyPath") == "m_Name"), "")
+                res.append({"file": path, "instance": fid, "gameobject": None, "descriptor": inner["descriptor"], "blueprint": bp or inner["blueprint"],
+                            "label": name or inner["label"]})
+
+        def rank(c):
+            low = c["file"].lower()
+            demo = any(w in low for w in ("gogo", "demo", "example", "sample"))
+            return (not c["blueprint"].startswith("avtr_"), demo, not low.endswith(".unity"), len(low))
+        res.sort(key=rank)
+        return res
+
+
+class Unpacked:
+    """Renderers of an unpacked avatar: per renderer (fileID) name, materials, blendshapes, mesh source."""
+
+    def __init__(self, docs: dict, root_go: int):
+        self.names: dict[int, str] = {}
+        self.mesh_guid: dict[int, str | None] = {}
+        self.ov = Overrides()
+        self.inactive: list[str] = []
+        gos = self._hierarchy(docs, root_go)
+        for fid, (cls, d) in docs.items():
+            if cls != 137 or not isinstance(d, dict):
+                continue
+            go = int((d.get("m_GameObject") or {}).get("fileID", 0) or 0)
+            if go not in gos:
+                continue
+            name = str(docs.get(go, (0, {}))[1].get("m_Name") or fid)
+            if not gos[go] or not int(d.get("m_Enabled", 1) or 0):
+                self.inactive.append(name)
+                continue
+            self.names[fid] = name
+            self.mesh_guid[fid] = ref_guid(d.get("m_Mesh"))
+            self.ov.materials[fid] = {i: ref_guid(m) for i, m in enumerate(d.get("m_Materials") or [])}
+            self.ov.blendshapes[fid] = {i: float(w) for i, w in enumerate(d.get("m_BlendShapeWeights") or []) if w}
+
+    @staticmethod
+    def _hierarchy(docs: dict, root_go: int) -> dict[int, bool]:
+        """GameObject -> active (including parents), for root_go and all descendants."""
+        tr_of_go = {}
+        for fid, (cls, d) in docs.items():
+            if cls == 4 and isinstance(d, dict):
+                tr_of_go[int((d.get("m_GameObject") or {}).get("fileID", 0) or 0)] = fid
+        res = {}
+        stack = [(root_go, True)]
+        while stack:
+            go, parent_active = stack.pop()
+            if go in res or go not in docs:
+                continue
+            active = parent_active and bool(int(docs[go][1].get("m_IsActive", 1) or 0))
+            res[go] = active
+            tr = docs.get(tr_of_go.get(go), (0, {}))[1]
+            for ch in tr.get("m_Children") or []:
+                cd = docs.get(int(ch.get("fileID", 0) or 0), (0, {}))[1]
+                stack.append((int((cd.get("m_GameObject") or {}).get("fileID", 0) or 0), active))
+        return res
+
+
+def blendshape_counts(scene: FbxScene) -> dict[str, int]:
+    res = {}
+    for oid, (cls, name, node) in scene.objects.items():
+        if cls != "Model" or len(node.props) < 3 or node.props[2] != "Mesh":
+            continue
+        n = 0
+        for g in scene.children_of(oid, "Geometry"):
+            for d in scene.children_of(g, "Deformer"):
+                n += len(scene.children_of(d, "Deformer"))
+        res[name] = n
+    return res
+
+
+def assign_targets(ov: Overrides, slots: dict[str, list[str]], shapes: dict[str, int], mat_name,
+                   names: dict[int, str] | None = None) -> dict[str, int]:
+    """Override target (fileID) per mesh name. Same object name first, else scoring by equal material
+    names per slot and matching slot/blendshape count."""
+    scores = []
+    for fid, n in (names or {}).items():
+        for mesh in slots:
+            if norm(mesh) == norm(n):
+                scores.append((100, fid, mesh))
+    for fid in ov.targets():
+        mats = ov.materials.get(fid, {})
+        bss = ov.blendshapes.get(fid, {})
+        for mesh, names in slots.items():
+            if mats and max(mats) >= len(names):
+                continue
+            if bss and max(bss) >= max(shapes.get(mesh, 0), 1):
+                continue
+            s = sum(2 for i, g in mats.items() if norm(mat_name(g)) == norm(names[i]))
+            s += 1 if mats and max(mats) == len(names) - 1 else 0
+            s += 1 if bss and max(bss) < shapes.get(mesh, 0) else 0
+            scores.append((s, fid, mesh))
+    res, used = {}, set()
+    for s, fid, mesh in sorted(scores, key=lambda x: -x[0]):
+        if mesh in res or fid in used:
+            continue
+        res[mesh] = fid
+        used.add(fid)
+    return res
+
+
+def default_materials(project: Project, fbx: str) -> dict[str, str]:
+    """FBX material name -> .mat path according to externalObjects of the meta file."""
+    import yaml
+    try:
+        with open(fbx + ".meta", encoding="utf-8", errors="ignore") as f:
+            meta = yaml.safe_load(f)
+    except Exception:
+        return {}
+    res = {}
+    ext = (meta or {}).get("ModelImporter", {}).get("externalObjects") or []
+    for e in ext if isinstance(ext, list) else []:
+        first, second = e.get("first") or {}, e.get("second") or {}
+        if first.get("type", "").endswith("Material") and first.get("name"):
+            p = project.idx.get(ref_guid(second))
+            if p:
+                res[first["name"]] = p
+    return res
+
+
+def build_config(root: str, avatar: str | int | None = None, name: str | None = None, hide=(), scale=1.0,
+                 params=None, log=print) -> dict:
+    pr = Project(root)
+    cands = pr.candidates()
+    if isinstance(avatar, int):
+        cands = cands[avatar:avatar + 1] + [c for i, c in enumerate(cands) if i != avatar]  # index from candidates()
+    elif avatar:
+        cands = [c for c in cands if avatar.lower() in (c["label"] + " " + c["file"]).lower()]
+    if not cands:
+        raise SystemExit("No avatar (VRCAvatarDescriptor) found" + (f" for '{avatar}'" if avatar else ""))
+    c = cands[0]
+    desc = c["descriptor"] or {}
+    names: dict[int, str] = {}
+    inactive: list[str] = []
+    if c["instance"] is not None:
+        inst = pr.docs(c["file"])[c["instance"]][1]
+        src = ref_guid(inst.get("m_SourcePrefab"))
+        src_path = pr.idx.get(src) or ""
+        fbx = src_path if src_path.lower().endswith(".fbx") else pr.source_chain_fbx(src)
+        if not fbx:
+            raise SystemExit(f"No humanoid FBX found behind {os.path.relpath(c['file'], pr.assets)}")
+        fbx_guid = pr.guid_of(fbx)
+        ov = pr.instance_overrides(inst, fbx_guid)
+    else:
+        up = Unpacked(pr.docs(c["file"]), c["gameobject"])
+        counts: dict[str, int] = {}
+        for g in up.mesh_guid.values():
+            p = pr.idx.get(g) or ""
+            if p.lower().endswith(".fbx") and pr.is_humanoid(p):
+                counts[g] = counts.get(g, 0) + 1
+        if not counts:
+            raise SystemExit(f"No humanoid FBX found for the meshes of {c['label']}")
+        fbx_guid = max(counts, key=counts.get)
+        fbx = pr.idx.get(fbx_guid)
+        other = [up.names[f] for f, g in up.mesh_guid.items() if g != fbx_guid]
+        if other:
+            log(f"Note: meshes from other files are not included: {other}")
+        keep = {f for f, g in up.mesh_guid.items() if g == fbx_guid}
+        ov = Overrides()
+        ov.materials = {f: m for f, m in up.ov.materials.items() if f in keep}
+        ov.blendshapes = {f: b for f, b in up.ov.blendshapes.items() if f in keep}
+        names = {f: up.names[f] for f in keep}
+        inactive = up.inactive
+
+    scene = FbxScene.load(fbx)
+    slots = scene.unity_slots()
+    shapes = blendshape_counts(scene)
+    mat_name = lambda g: os.path.basename(pr.idx.get(g) or "")[:-4]  # noqa: E731
+    targets = assign_targets(ov, slots, shapes, mat_name, names)
+    if c["instance"] is None:
+        # unpacked: only meshes that appear as active renderers in the avatar
+        slots = {m: n for m, n in slots.items() if m in targets}
+        if inactive:
+            log(f"Hidden in the avatar: {inactive}")
+    defaults = default_materials(pr, fbx)
+    by_name = {}
+    for g, p in pr.idx.paths.items():
+        if p.lower().endswith(".mat"):
+            by_name.setdefault(norm(os.path.basename(p)[:-4]), p)
+
+    renderers = {}
+    for mesh, names in slots.items():
+        fid = targets.get(mesh)
+        mats = ov.materials.get(fid, {}) if fid is not None else {}
+        slot_mats = {}
+        for i, fbx_name in enumerate(names):
+            p = pr.idx.get(mats.get(i)) if i in mats else None
+            p = p or defaults.get(fbx_name) or by_name.get(norm(fbx_name))
+            slot_mats[fbx_name] = p
+        renderers[mesh] = {
+            "file_id": str(fid) if fid is not None else None,
+            "materials": slot_mats,
+            "blendshapes_by_index": {str(k): v for k, v in sorted((ov.blendshapes.get(fid, {}) if fid is not None else {}).items())},
+        }
+
+    def layer(kind):
+        for l in desc.get("baseAnimationLayers") or []:
+            if int(l.get("type", -1)) == kind and not int(l.get("isDefault", 0) or 0):
+                return pr.idx.get(ref_guid(l.get("animatorController")))
+        return None
+
+    fx = layer(5) if int(desc.get("customizeAnimationLayers", 0) or 0) else None
+    exp = pr.idx.get(ref_guid(desc.get("expressionParameters")))
+    menu = pr.idx.get(ref_guid(desc.get("expressionsMenu")))
+    cfg = {
+        "name": name or re.sub(r"[^\w\- ]", "", c["label"]).strip() or "Avatar",
+        "project": pr.assets,
+        "avatar": {"file": c["file"], "instance": c["instance"], "blueprint": c["blueprint"]},
+        "fbx": fbx,
+        "fx": fx,
+        "expressions": exp,
+        "menu": menu,
+        "hide_materials": list(hide),
+        "scale": scale,
+        "param_overrides": params or {},
+        "renderers": renderers,
+    }
+    log(f"Avatar: {c['label']} ({os.path.relpath(c['file'], pr.assets)}"
+        + (f", {c['blueprint']}" if c["blueprint"] else "") + ")")
+    log(f"FBX: {os.path.relpath(fbx, pr.assets)}; FX: {os.path.relpath(fx, pr.assets) if fx else '-'}; "
+        f"Parameter: {os.path.relpath(exp, pr.assets) if exp else '-'}")
+    for mesh, r in renderers.items():
+        missing = [n for n, p in r["materials"].items() if not p]
+        log(f"  {mesh}: {len(r['materials'])} slots, target {r['file_id'] or '-'}"
+            + (f", without material: {missing}" if missing else ""))
+    if len(cands) > 1:
+        log("More candidates (choose with --avatar): " + "; ".join(x["label"] for x in cands[1:6]))
+    return cfg
+
+
+MENU_TYPES = {101: "button", 102: "toggle", 103: "submenu", 201: "twoaxis", 202: "fouraxis", 203: "radial"}
+PARAM_TYPES = {0: "int", 1: "float", 2: "bool"}
+
+
+def menu_controls(menu_path: str | None, idx: GuidIndex, prefix="", seen=None) -> list[dict]:
+    """Entries of the expressions menu (recursive): label, parameter, value, kind."""
+    seen = seen if seen is not None else set()
+    if not menu_path or menu_path in seen or not os.path.exists(menu_path):
+        return []
+    seen.add(menu_path)
+    res = []
+    try:
+        docs = load_unity_yaml(menu_path)
+    except Exception:
+        return res
+    for _, doc in docs.values():
+        if not isinstance(doc, dict) or not isinstance(doc.get("controls"), list):
+            continue
+        for c in doc["controls"]:
+            if not isinstance(c, dict):
+                continue
+            label = prefix + (re.sub(r"<[^>]*>", "", str(c.get("name") or "")).strip() or "?")
+            kind = MENU_TYPES.get(int(c.get("type", 0) or 0), "")
+            param = str((c.get("parameter") or {}).get("name") or "")
+            if kind == "submenu":
+                res += menu_controls(idx.get(ref_guid(c.get("subMenu"))), idx, label + " / ", seen)
+            if kind == "radial":
+                subs = c.get("subParameters") or []
+                param = str((subs[0] or {}).get("name") or "") if subs and isinstance(subs[0], dict) else param
+            if param and kind in ("button", "toggle", "radial"):
+                res.append({"label": label, "param": param, "value": float(c.get("value", 1) or 0), "kind": kind})
+    return res
+
+
+def avatar_options(cfg: dict) -> dict:
+    """What can be set when converting: menu entries, expression parameters, materials (parts)."""
+    params = []
+    if cfg.get("expressions") and os.path.exists(cfg["expressions"]):
+        for _, doc in load_unity_yaml(cfg["expressions"]).values():
+            if isinstance(doc, dict) and isinstance(doc.get("parameters"), list):
+                for p in doc["parameters"]:
+                    if isinstance(p, dict) and p.get("name"):
+                        params.append({"name": str(p["name"]), "type": PARAM_TYPES.get(int(p.get("valueType", 1) or 0), "float"),
+                                       "default": float(p.get("defaultValue", 0) or 0)})
+    menu = menu_controls(cfg.get("menu"), GuidIndex(cfg["project"])) if cfg.get("menu") else []
+    known = {p["name"] for p in params}
+    menu = [m for m in menu if m["param"] in known]
+    mats = sorted({m for r in cfg.get("renderers", {}).values() for m in r.get("materials", {})}, key=str.lower)
+    return {"params": params, "menu": menu, "materials": mats}
+
+
+def main(argv):
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("project")
+    ap.add_argument("out", nargs="?")
+    ap.add_argument("--avatar")
+    ap.add_argument("--name")
+    ap.add_argument("--hide", nargs="*", default=[])
+    ap.add_argument("--scale", type=float, default=1.0)
+    ap.add_argument("--set", nargs="*", default=[], help="expression parameter, e.g. Wings=1")
+    ap.add_argument("--list", action="store_true", help="only list candidates")
+    a = ap.parse_args(argv[1:])
+    if a.list:
+        for c in Project(a.project).candidates():
+            print(f"{c['label']}\t{c['blueprint']}\t{c['file']}")
+        return
+    params = {}
+    for s in a.set:
+        k, _, v = s.partition("=")
+        params[k] = float(v)
+    cfg = build_config(a.project, a.avatar, a.name, a.hide, a.scale, params)
+    with open(a.out, "w", encoding="utf-8") as f:
+        json.dump(cfg, f, ensure_ascii=False, indent=1)
+
+
+if __name__ == "__main__":
+    main(sys.argv)

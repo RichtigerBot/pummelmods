@@ -1,0 +1,34 @@
+Avatar Skins - Konverter
+========================
+Wandelt einen Avatar aus deinem VRChat-Unity-Projekt in eine .vrm für die Mod um.
+Läuft unter Windows, macOS und Linux. Das Unity-Projekt wird nur gelesen.
+
+Voraussetzungen
+  - Python 3.9 oder neuer (https://www.python.org; unter Windows "Add python.exe to PATH" anhaken)
+  - Blender 4.x oder neuer (https://www.blender.org, auch Steam oder Flatpak); wird automatisch gesucht
+  - Das Python-Paket PyYAML; fehlt es, fragt der Konverter beim Start und installiert es für dich
+
+Starten
+  Windows: Start-Converter.bat doppelklicken
+  macOS:   Start-Converter.command doppelklicken
+  Linux:   ./start-converter.sh
+
+Ablauf im Fenster
+  1. Projekt wählen. Gefunden werden Projekte aus dem VRChat Creator Companion bzw. ALCOM und dem
+     Unity Hub. Fehlt eins: "Ordner hinzufügen ..." und den Ordner mit deinen Projekten wählen.
+  2. Avatar wählen (bei nur einem Avatar automatisch).
+     Rechts erscheint nach kurzer Zeit eine Vorschau des Avatars.
+  3. Einstellungen: Name, Größe, Umschalter aus deinem Expressions-Menü (z. B. Hörner, Jacke) und
+     Teile zum Ausblenden. Die Auswahl gilt fest für die erzeugte Datei und wird pro Avatar gemerkt.
+     "Vorschau aktualisieren" zeigt das Ergebnis mit den gewählten Einstellungen.
+  4. "Umwandeln". Mit dem Haken "Auch in den Avatar-Ordner der Mod legen" landet die Datei direkt
+     in Pummel Party (BepInEx\data\avatar-skins). Dauert einige Minuten.
+
+Sprache: Das Fenster folgt der Systemsprache (Deutsch oder Englisch). Umstellen unten rechts im
+Fenster oder Start mit --lang de / --lang en.
+
+Ohne Fenster:  python3 tools/convert.py --cli    (Auswahl in der Konsole)
+Alle Optionen: python3 tools/convert.py --help
+
+Teile nur umwandeln, wenn du den Avatar besitzt bzw. die Lizenz das erlaubt. Die fertige .vrm
+teilt die Mod nur, wenn du das im Spiel bestätigst.

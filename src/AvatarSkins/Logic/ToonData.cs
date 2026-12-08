@@ -1,0 +1,137 @@
+using System.Collections.Generic;
+using Newtonsoft.Json.Linq;
+
+namespace AvatarSkins
+{
+    /// <summary>Toon shader values from extras.avatarSkinsToon of a glTF material (see tools/toon_params.py).</summary>
+    public sealed class ToonData
+    {
+        public const string ExtrasKey = "avatarSkinsToon";
+        public const int MaxRim = 2, MaxMatcap = 4, MaxEmission = 2;
+
+        public sealed class Rim
+        {
+            public float[] Color = { 1, 1, 1, 1 };
+            public float Width = 0.8f, Sharpness = 0.25f, Brightness = 1, BaseMix, Blend = 1, Power = 1;
+            public int Mask = -1;
+        }
+
+        public sealed class Matcap
+        {
+            public int Tex = -1, Mask = -1;
+            public float[] Color = { 1, 1, 1, 1 };
+            public float Intensity = 1, Border = 0.43f, Replace, Multiply, Add, Screen, AddToLight, Emission, BaseMix, Hue;
+        }
+
+        public sealed class Emission
+        {
+            public int Map = -1, Mask = -1;
+            public float[] Color = { 1, 1, 1, 1 };
+            public float Strength, Hue;
+            public bool BaseColor, Replace;
+            public float[] Pan = { 0, 0 }, MaskPan = { 0, 0 };
+        }
+
+        public sealed class GlitterData
+        {
+            public int Mask = -1;
+            public float[] Color = { 1, 1, 1, 1 };
+            public float Frequency = 300, Size = 0.3f, Brightness = 1, SurfaceColor, Bias = 0.8f, Jitter = 1, Angle = 90;
+            public float[] MinMaxSize = { 0.1f, 0.5f };
+        }
+
+        public sealed class OutlineData
+        {
+            public float Width;
+            public float[] Color = { 0, 0, 0, 1 };
+            public int Mask = -1;
+        }
+
+        public readonly List<Rim> Rims = new List<Rim>();
+        public readonly List<Matcap> Matcaps = new List<Matcap>();
+        public readonly List<Emission> Emissions = new List<Emission>();
+        public GlitterData Glitter;
+        public OutlineData Outline;
+
+        /// <summary>All image indices used as matcap (for clamp wrap mode).</summary>
+        public IEnumerable<int> MatcapImages()
+        {
+            foreach (var m in Matcaps)
+                if (m.Tex >= 0)
+                    yield return m.Tex;
+        }
+
+        /// <summary>null if the material has no toon values.</summary>
+        public static ToonData FromExtras(JObject material)
+        {
+            if (!(material?["extras"]?[ExtrasKey] is JObject t))
+                return null;
+            var res = new ToonData();
+            if (t["rim"] is JArray rims)
+                foreach (var r in rims)
+                {
+                    if (res.Rims.Count >= MaxRim) break;
+                    res.Rims.Add(new Rim
+                    {
+                        Color = Col(r["color"], new float[] { 1, 1, 1, 1 }),
+                        Width = F(r["width"], 0.8f), Sharpness = F(r["sharpness"], 0.25f), Brightness = F(r["brightness"], 1),
+                        BaseMix = F(r["baseMix"], 0), Blend = F(r["blend"], 1), Power = F(r["power"], 1), Mask = I(r["mask"]),
+                    });
+                }
+            if (t["matcap"] is JArray mcs)
+                foreach (var m in mcs)
+                {
+                    if (res.Matcaps.Count >= MaxMatcap) break;
+                    res.Matcaps.Add(new Matcap
+                    {
+                        Tex = I(m["tex"]), Mask = I(m["mask"]), Color = Col(m["color"], new float[] { 1, 1, 1, 1 }),
+                        Intensity = F(m["intensity"], 1), Border = F(m["border"], 0.43f),
+                        Replace = F(m["replace"], 0), Multiply = F(m["multiply"], 0), Add = F(m["add"], 0), Screen = F(m["screen"], 0),
+                        AddToLight = F(m["addToLight"], 0), Emission = F(m["emission"], 0), BaseMix = F(m["baseMix"], 0), Hue = F(m["hue"], 0),
+                    });
+                }
+            if (t["emission"] is JArray ems)
+                foreach (var e in ems)
+                {
+                    if (res.Emissions.Count >= MaxEmission) break;
+                    res.Emissions.Add(new Emission
+                    {
+                        Map = I(e["map"]), Mask = I(e["mask"]), Color = Col(e["color"], new float[] { 1, 1, 1, 1 }),
+                        Strength = F(e["strength"], 0), Hue = F(e["hue"], 0),
+                        BaseColor = (bool?)e["baseColor"] ?? false, Replace = (bool?)e["replace"] ?? false,
+                        Pan = Vec(e["pan"], 2), MaskPan = Vec(e["maskPan"], 2),
+                    });
+                }
+            if (t["glitter"] is JObject g)
+                res.Glitter = new GlitterData
+                {
+                    Mask = I(g["mask"]), Color = Col(g["color"], new float[] { 1, 1, 1, 1 }),
+                    Frequency = F(g["frequency"], 300), Size = F(g["size"], 0.3f), Brightness = F(g["brightness"], 1),
+                    SurfaceColor = F(g["surfaceColor"], 0), Bias = F(g["bias"], 0.8f), Jitter = F(g["jitter"], 1),
+                    Angle = F(g["angle"], 90), MinMaxSize = g["minMaxSize"] is JArray ? Vec(g["minMaxSize"], 2) : new[] { 0.1f, 0.5f },
+                };
+            if (t["outline"] is JObject o)
+                res.Outline = new OutlineData { Width = F(o["width"], 0), Color = Col(o["color"], new float[] { 0, 0, 0, 1 }), Mask = I(o["mask"]) };
+            return res;
+        }
+
+        private static float F(JToken t, float def) => t == null || t.Type == JTokenType.Null ? def : (float)t;
+        private static int I(JToken t) => t == null || t.Type != JTokenType.Integer ? -1 : (int)t;
+
+        private static float[] Col(JToken t, float[] def)
+        {
+            if (!(t is JArray a) || a.Count < 3)
+                return def;
+            return new[] { (float)a[0], (float)a[1], (float)a[2], a.Count > 3 ? (float)a[3] : 1f };
+        }
+
+        private static float[] Vec(JToken t, int n)
+        {
+            var res = new float[n];
+            if (t is JArray a)
+                for (int i = 0; i < n && i < a.Count; i++)
+                    res[i] = (float)a[i];
+            return res;
+        }
+    }
+}

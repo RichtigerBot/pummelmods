@@ -1,0 +1,80 @@
+# Avatar Skins (Pummel Party)
+
+A BepInEx 5 mod for Pummel Party: players appear as their own **VRM avatars** instead of the default figure. Visual only, it changes nothing about the game. Avatars are shared between players with the mod via Steam, with host approval. Includes a converter that turns a VRChat avatar (Unity project) into a VRM.
+
+In-game texts and the converter are available in English and German (follows the system language, or set it in the config).
+
+> Unofficial fan mod. Not affiliated with or endorsed by Rebuilt Games. Contains no game files and no avatar models.
+
+## Installation (players)
+Download the ZIP from the releases and follow `INSTRUCTIONS.txt` inside (German: `ANLEITUNG.txt`). In short: copy the contents of `Into-the-game-folder` next to `PummelParty.exe`; on Linux/Steam Deck add the launch option `WINEDLLOVERRIDES="winhttp=n,b" %command%`.
+
+## How it works
+- Avatar files live in `BepInEx/data/avatar-skins/`. Your own avatar: `OwnAvatar = Split.vrm` in the config (independent of your player name). For other players a file `<PlayerName>.vrm` applies to that player automatically; alternatively use `Assignment`.
+- The avatar is attached to the player figure and follows its movement (lobby, board, minigames with the normal figure, ragdoll, result screen). Size: automatically so the head sits as high as on the game figure (`FitTo = head|hips`), times the factor from the file and `Scale`.
+- **F8** toggles avatars on and off for you (not saved). **F7** cycles your own avatar through all files in the folder (then the default figure) without restarting; the choice is saved as `OwnAvatar`.
+
+## Sharing avatars
+- Players with the mod share their avatars over Steam (a separate channel next to the game). **F6** confirms once per file that you may distribute it.
+- As host you accept new avatars with **F6** and reject them with **Ctrl+F6**, in a prompt at the top centre (buttons or keys). Until approval everyone, the host included, sees the default figure, unless the host turns on the preview (button, or `[Sync] PreviewBeforeApproval = true`).
+- Approved without asking: files that are byte-identical (SHA-256) to one in your own avatar folder (these are not transferred either), and avatars from Steam IDs in `[Sync] TrustedSteamIDs` (the "Trust" switch in the F4 window; Steam IDs on purpose, names can be faked). Size and triangle limits still apply.
+- Downloaded avatars are stored in `data/avatar-skins/cache/<sha256>.vrm`, decisions in `approved.txt` / `rejected.txt`.
+- **F4** opens the status window: players with their mod version, loading progress, approval status (accept/reject as host), who has received your avatar, and sliders for your avatar's settings (written to the JSON below, applied for everyone at once).
+- Setting changes only count in the lobby by default; during a match the state from the match start stays. The host can allow changes during the match (`[Sync] AllowChangesInMatch = true` or the switch in the F4 window); otherwise the sliders are locked during the match.
+- At match start a hint appears if your avatar is not visible to everyone (not confirmed, not received, not approved, players without the mod).
+
+### Settings per avatar
+A file with the same name next to the VRM, e.g. `Split.json`:
+
+```json
+{ "scale": 1.1, "brightness": 0.7, "shading": 0.35, "hatScale": 0.45, "hatHeight": 1.0, "hideHat": true, "hideCape": false }
+```
+
+All fields are optional; missing ones come from the local config. The values apply for all players and are synced without re-sending the VRM. Brightness and shading only work with the toon shader. `hatScale` applies when the hat is visible: it then sits on the avatar's head, shrunk by this factor. `hatHeight` raises it, measured in neck→head bone distances; negative values lower it.
+
+## Configuration
+`BepInEx/config/avatarskins.pummelparty.cfg`
+
+| Section | Keys |
+|---|---|
+| `[Avatars]` | `Enabled`, `Language` (auto/en/de), `Folder`, `OwnAvatar`, `Assignment` (e.g. `PlayerOne=Split.vrm; PlayerTwo=Other.vrm`), `Scale`, `FitTo` (head/hips), `HideHat`, `HideCape`, `Shader` (auto/toon/game/Standard), `Glitter`, `Outline`, `Brightness` (0.65), `Shading` (0.35), `ToggleKey` (F8), `CycleKey` (F7) |
+| `[Sync]` | `Enabled`, `MaxMB` (40), `MaxTriangles` (300000), `Shared`, `ApproveKey` (F6), `RejectKey` (Ctrl+F6), `AllowChangesInMatch`, `PreviewBeforeApproval`, `TrustedSteamIDs`, `StatusKey` (F4) |
+
+Configs from versions up to 0.4.9 used German key names; they are migrated automatically on first start (`src/AvatarSkins/Logic/ConfigCompat.cs`). Old German fields in the per-avatar JSON files are still read.
+
+## Toon shader
+Poiyomi is not available in the game. `unity/AvatarSkinsShaders` contains a custom toon shader (flat lighting, 2 rim lights, 4 matcaps, 2 emissions, glitter, outline). Build it with Unity **2021.3** (same version as the game, module "Windows Build Support (Mono)"):
+
+    tools/build_shaders.sh          # UNITY_EXE=… if not in the Unity Hub default path
+
+Result: `out/avatarskins.shaders`; `-t:InstallPlugin` copies it next to the DLL. Without the bundle the mod uses the game figure's shader. The converter writes the effect values from the Poiyomi materials into the VRM (`extras.avatarSkinsToon`).
+
+On Arch-based Linux with Unity Hub as Flatpak, the script also needs libssl 1.1 in `~/.local/lib/unity-ssl11` and replaces `Editor/Data/bee_backend` with a wrapper without `--stdin-canary` (see the comments in the script).
+
+## Converting an avatar from a VRChat project
+Straight from the Unity project folder, no manual work. Platform independent (Python); without arguments it opens a window:
+
+    python3 tools/convert.py                                        # window: project → avatar → settings → convert
+    python3 tools/convert.py --cli                                  # the same choice in the console
+    python3 tools/convert.py --projects [--dir FOLDER]              # VRChat projects found
+    python3 tools/convert.py "<unity project>" --list               # avatars in the project
+    python3 tools/convert.py "<unity project>" out/Name.vrm [--avatar TEXT] [--name Name] [--hide Wings ...] [--scale 0.9] [--set Wings=1 ...] [--install]
+
+- Projects come from VRChat Creator Companion/ALCOM (`settings.json`, `vcc.liteDb`), Unity Hub (`projects-v1.json`), folders you add, and on Linux/macOS also from mounted Windows drives (Windows paths are mapped). Only projects with the avatar SDK are listed (`tools/projects.py`).
+- In the window: toggles from the expressions menu (checkboxes, a choice for multiple values, radial as slider; optionally all parameters) and parts to hide (materials). The choice is remembered per avatar (`converter.json` in the user config folder). "Also put it into the mod's avatar folder" finds Pummel Party via the Steam libraries and respects `[Avatars] Folder`.
+- Preview: after choosing an avatar, Blender renders a front view (Workbench with textures, about 10–20 s, cached per settings). It is also saved as `<Name>.png` next to the VRM.
+- Blender is searched for (Windows: Program Files/Steam; macOS: /Applications; Linux: PATH, Snap, Steam, Flatpak). `--blender` / `BLENDER_EXE` takes precedence; a `blender.exe` on Linux runs via Wine.
+- Needs Python 3.9+ with PyYAML (the converter offers to install it) and tkinter for the window. Language: `--lang en|de` or the selector in the window.
+- It finds the avatar itself (uploaded scene instance before prefabs, nested prefabs and unpacked avatars supported), reads FBX, prefab overrides, materials, FX controller and expression parameters, removes hidden parts, bakes the hue shift, takes over Poiyomi values for the toon shader and writes a VRM with humanoid mapping.
+- Environment: `MAXTEX` (default 1024), `DECIMATE` (1.0), `BLENDER_EXE`.
+- **Avatar files are licensed content**: only convert and share avatars you own and whose licence allows it.
+
+## Development
+- Requirements: .NET SDK, a Pummel Party installation (game DLLs are referenced from `$(GameDir)`, override with `-p:GameDir=...`).
+- Build: `dotnet build` · Test: `dotnet test` and `python3 -m unittest discover tools`
+- Test with a real file: `AVATAR_TEST_FILE=out/Split.vrm dotnet test`
+- Install into the game: `dotnet build src/AvatarSkins -t:InstallPlugin`
+- Package: `package/make-package.sh` → `dist/AvatarSkins-PummelParty-<version>.zip`
+
+## License
+MIT, see [LICENSE](LICENSE). The package bundles BepInEx (LGPL-2.1) and its libraries, see `package/templates/LICENSES.txt`.
