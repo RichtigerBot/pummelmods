@@ -10,8 +10,8 @@ import json
 import os
 import sys
 
-from toon_params import toon_params
-from unity_assets import (Clip, Controller, GuidIndex, Material, discarded_tiles, expression_defaults,
+from toon_params import IDENTITY_ST, Props, alpha, decals, toon_params
+from unity_assets import (Clip, Controller, GuidIndex, Material, discarded_tiles, expression_defaults, textures_by_name,
                           fully_dissolved, load_unity_yaml, prefab_renderer_overrides, read_guid)
 
 
@@ -43,25 +43,50 @@ def suffix_of(floats: dict[str, float]) -> str | None:
     return None
 
 
+def animated_suffix(floats: dict[str, float], renderer_anim: dict[str, float]) -> str | None:
+    """Suffix of the renamed Poiyomi properties the FX controller animates on this material (…_Hair1), if any."""
+    for prop in renderer_anim:
+        if prop in floats:
+            sfx = suffix_of({prop: 0.0})
+            if sfx:
+                return sfx
+    return None
+
+
 def slot_entry(mat_path: str, mat: Material, renderer_anim: dict[str, float], idx: GuidIndex) -> dict:
     floats = material_values(mat, renderer_anim)
-    sfx = suffix_of(floats)
+    anim_sfx = animated_suffix(floats, renderer_anim)
+    sfx = anim_sfx or suffix_of(floats)
     hue = 0.0
     if pick(floats, "_MainHueShiftToggle", sfx) >= 0.5:
         hue = pick(floats, "_MainHueShift", sfx) % 1.0
     tex = idx.get(mat.textures.get("_MainTex"))
     color = mat.colors.get("_Color", (1, 1, 1, 1))
-    return {
+    entry = {
         "unity_material": os.path.basename(mat_path),
         "texture": tex,
         "color": list(color),
         "hue_shift": round(hue, 4),
         "hidden": fully_dissolved(floats),
         "discard_uv": int(floats.get("_UDIMDiscardUV", 0)),
-        "discard_tiles": [list(t) for t in discarded_tiles(floats)],
-        "cutout": floats.get("_Mode", 0) >= 1,
-        "toon": toon_params(floats, mat.colors, mat.textures, sfx, idx.get),
+        "discard_tiles": [list(t) for t in discarded_tiles(floats, anim_sfx)],
+        "toon": toon_params(floats, mat.colors, mat.textures, sfx, idx.get, mat.tex_st),
     }
+    props = Props(floats, mat.colors, mat.textures, sfx, idx.get)
+    entry.update(alpha(props, mat.tex_st))
+    entry["cutout"] = entry["alpha_mode"] != "OPAQUE"  # texture alpha is used (exported with the image)
+    # decals are baked into the main texture (blender_export.bake_decals); only where the main texture is not tiled
+    found, skipped = decals(props, mat.tex_st)
+    main_st = mat.tex_st.get("_MainTex", IDENTITY_ST)
+    if found and any(abs(a - b) > 1e-6 for a, b in zip(main_st, IDENTITY_ST)):
+        skipped, found = skipped + len(found), []
+    if found:
+        entry["decals"] = found
+        entry["decal_mask"] = idx.get(mat.textures.get("_DecalMask"))
+        entry["decal_mask_st"] = mat.tex_st.get("_DecalMask", IDENTITY_ST)
+    if skipped:
+        entry["decals_skipped"] = skipped
+    return entry
 
 
 def is_removed(fbx_mat: str, unity_name: str, cfg: dict) -> bool:
@@ -70,38 +95,72 @@ def is_removed(fbx_mat: str, unity_name: str, cfg: dict) -> bool:
     return fbx_mat.lower() in hide or unity_name.lower() in hide
 
 
-def build_spec_project(cfg: dict) -> dict:
-    """Build spec from an automatically generated config (project_config.py): paths are already resolved."""
-    idx = GuidIndex(cfg["project"])
+class SpecBuilder:
+    """Builds specs for automatically generated configs (project_config.py). Keeps the parsed project files, so
+    rebuilding after a toggle change (live 3D preview) only re-evaluates the controller."""
+
+    def __init__(self, project: str):
+        self.project = project
+        self.idx = GuidIndex(project)
+        self._yaml: dict[str, dict] = {}
+        self._materials: dict[str, Material] = {}
+        self._controllers: dict[str, Controller] = {}
 
     @functools.lru_cache(None)
-    def clip(g):
-        p = idx.get(g)
+    def clip(self, g):
+        p = self.idx.get(g)
         return Clip.load(p) if p and p.endswith(".anim") else None
 
-    params = expression_defaults(load_unity_yaml(cfg["expressions"])) if cfg.get("expressions") else {}
-    params.update(cfg.get("param_overrides", {}))
-    anim = Controller(load_unity_yaml(cfg["fx"]), clip).evaluate(params) if cfg.get("fx") else {}
-    meshes = {}
-    for mesh, rcfg in cfg["renderers"].items():
-        renderer_anim = {a[len("material."):]: v for (p, a), v in anim.items() if p == mesh and a.startswith("material.")}
-        shapes_by_name = {a[len("blendShape."):]: v for (p, a), v in anim.items() if p == mesh and a.startswith("blendShape.")}
-        slots = {}
-        for fbx_mat, mat_path in rcfg["materials"].items():
-            removed = is_removed(fbx_mat, os.path.basename(mat_path or "")[:-4], cfg)
-            if mat_path:
-                slots[fbx_mat] = slot_entry(mat_path, Material.load(mat_path), renderer_anim, idx)
-            elif removed:
-                slots[fbx_mat] = {"unity_material": None, "texture": None, "color": [1, 1, 1, 1], "hue_shift": 0.0,
-                                  "hidden": True, "discard_uv": 0, "discard_tiles": [], "cutout": False, "toon": None}
-            else:
-                continue  # no Unity material: Blender keeps the material from the FBX
-            if removed:
-                slots[fbx_mat]["hidden"] = True
-        meshes[mesh] = {"slots": slots, "blendshapes_by_index": rcfg.get("blendshapes_by_index", {}),
-                        "blendshapes_by_name": shapes_by_name}
-    return {"name": cfg["name"], "fbx": cfg["fbx"], "params": params, "meshes": meshes,
-            "remove_meshes": cfg.get("remove_meshes", []), "scale": cfg.get("scale", 1.0)}
+    def yaml(self, path: str) -> dict:
+        if path not in self._yaml:
+            self._yaml[path] = load_unity_yaml(path)
+        return self._yaml[path]
+
+    def material(self, path: str) -> Material:
+        if path not in self._materials:
+            self._materials[path] = Material.load(path)
+        return self._materials[path]
+
+    def controller(self, path: str) -> Controller:
+        if path not in self._controllers:
+            self._controllers[path] = Controller(self.yaml(path), self.clip)
+        return self._controllers[path]
+
+    @functools.lru_cache(None)
+    def textures_near(self, folder: str) -> dict[str, str]:
+        return textures_by_name(self.idx.paths.values(), folder)
+
+    def build(self, cfg: dict) -> dict:
+        params = expression_defaults(self.yaml(cfg["expressions"])) if cfg.get("expressions") else {}
+        params.update(cfg.get("param_overrides", {}))
+        anim = self.controller(cfg["fx"]).evaluate(params) if cfg.get("fx") else {}
+        meshes = {}
+        for mesh, rcfg in cfg["renderers"].items():
+            renderer_anim = {a[len("material."):]: v for (p, a), v in anim.items() if p == mesh and a.startswith("material.")}
+            shapes_by_name = {a[len("blendShape."):]: v for (p, a), v in anim.items() if p == mesh and a.startswith("blendShape.")}
+            slots = {}
+            for fbx_mat, mat_path in rcfg["materials"].items():
+                removed = is_removed(fbx_mat, os.path.basename(mat_path or "")[:-4], cfg)
+                if mat_path:
+                    slots[fbx_mat] = slot_entry(mat_path, self.material(mat_path), renderer_anim, self.idx)
+                elif removed:
+                    slots[fbx_mat] = {"unity_material": None, "texture": None, "color": [1, 1, 1, 1], "hue_shift": 0.0,
+                                      "hidden": True, "discard_uv": 0, "discard_tiles": [], "cutout": False, "toon": None}
+                else:
+                    continue  # no Unity material: Blender keeps the material from the FBX
+                if removed:
+                    slots[fbx_mat]["hidden"] = True
+            meshes[mesh] = {"slots": slots, "blendshapes_by_index": rcfg.get("blendshapes_by_index", {}),
+                            "blendshapes_by_name": shapes_by_name}
+        return {"name": cfg["name"], "fbx": cfg["fbx"], "params": params, "meshes": meshes,
+                "remove_meshes": cfg.get("remove_meshes", []), "scale": cfg.get("scale", 1.0),
+                # for materials kept from the FBX: find their textures by file name, like Unity does
+                "textures_by_name": self.textures_near(os.path.dirname(cfg["fbx"]))}
+
+
+def build_spec_project(cfg: dict) -> dict:
+    """Build spec from an automatically generated config (project_config.py): paths are already resolved."""
+    return SpecBuilder(cfg["project"]).build(cfg)
 
 
 def build_spec(cfg: dict, cfg_dir: str) -> dict:
@@ -171,7 +230,7 @@ def main(argv):
         json.dump(spec, f, ensure_ascii=False, indent=1)
     for mesh, m in spec["meshes"].items():
         vis = [n for n, s in m["slots"].items() if not s["hidden"]]
-        print(f"{mesh}: {len(vis)}/{len(m['slots'])} Materialien sichtbar; verborgene Kacheln: "
+        print(f"{mesh}: {len(vis)}/{len(m['slots'])} materials visible; hidden tiles: "
               + ", ".join(f"{n}{s['discard_tiles']}" for n, s in m["slots"].items() if s["discard_tiles"]))
 
 

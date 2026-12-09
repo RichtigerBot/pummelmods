@@ -14,6 +14,7 @@ Steps (read-only):
 from __future__ import annotations
 
 import argparse
+import difflib
 import glob
 import json
 import os
@@ -266,6 +267,28 @@ def blendshape_counts(scene: FbxScene) -> dict[str, int]:
     return res
 
 
+def name_score(unity_mat: str | None, fbx_slot: str, shared_part=True) -> int:
+    """2 = same name, 1 = one contains the other ("Thong" in "!LesiThongMaid") or both share 4 characters
+    ("Straps" / "Tail Strap"), else 0. Decides between renderers with the same slot count, which would otherwise
+    be a tie (Lesi: body and accessories swapped)."""
+    a, b = norm(unity_mat), norm(fbx_slot)
+    if not a or not b:
+        return 0
+    if a == b:
+        return 2
+    short, long = sorted((a, b), key=len)
+    if len(short) >= 3 and short in long:
+        return 1
+    return 1 if shared_part and any(short[i:i + 4] in long for i in range(len(short) - 3)) else 0
+
+
+def name_similarity(unity_mat: str | None, fbx_slot: str) -> float:
+    """0–1, only to break ties between equal scores ("Status Rings Small" is closer to "Status Ring Smoll" than
+    "Rings" is)."""
+    a, b = norm(unity_mat), norm(fbx_slot)
+    return difflib.SequenceMatcher(None, a, b).ratio() if a and b else 0.0
+
+
 def assign_targets(ov: Overrides, slots: dict[str, list[str]], shapes: dict[str, int], mat_name,
                    names: dict[int, str] | None = None) -> dict[str, int]:
     """Override target (fileID) per mesh name. Same object name first, else scoring by equal material
@@ -274,21 +297,26 @@ def assign_targets(ov: Overrides, slots: dict[str, list[str]], shapes: dict[str,
     for fid, n in (names or {}).items():
         for mesh in slots:
             if norm(mesh) == norm(n):
-                scores.append((100, fid, mesh))
+                scores.append((100, 0.0, fid, mesh))
     for fid in ov.targets():
         mats = ov.materials.get(fid, {})
         bss = ov.blendshapes.get(fid, {})
         for mesh, names in slots.items():
-            if mats and max(mats) >= len(names):
-                continue
             if bss and max(bss) >= max(shapes.get(mesh, 0), 1):
                 continue
-            s = sum(2 for i, g in mats.items() if norm(mat_name(g)) == norm(names[i]))
+            # Unity allows more materials than submeshes (extra layers on the last submesh, e.g. hair):
+            # possible, but a worse match than an equal count
+            # material name vs. FBX slot name, or else vs. the object name ("Bottoms - Shorts" / "Shorts.mat"); for the
+            # object name only containment counts: a shared prefix ("Lesi_base" / "!LesiSteel") says nothing
+            s = sum(max(name_score(mat_name(g), names[i]), name_score(mat_name(g), mesh, shared_part=False))
+                    for i, g in mats.items() if i < len(names))
             s += 1 if mats and max(mats) == len(names) - 1 else 0
+            s -= 1 if mats and max(mats) >= len(names) else 0
             s += 1 if bss and max(bss) < shapes.get(mesh, 0) else 0
-            scores.append((s, fid, mesh))
+            sim = sum(name_similarity(mat_name(g), names[i]) for i, g in mats.items() if i < len(names))
+            scores.append((s, sim, fid, mesh))
     res, used = {}, set()
-    for s, fid, mesh in sorted(scores, key=lambda x: -x[0]):
+    for s, sim, fid, mesh in sorted(scores, key=lambda x: (-x[0], -x[1])):
         if mesh in res or fid in used:
             continue
         res[mesh] = fid
@@ -315,6 +343,15 @@ def default_materials(project: Project, fbx: str) -> dict[str, str]:
     return res
 
 
+EMPTY_PROJECT = "The project is empty (no scenes or prefabs in Assets)."
+
+
+def has_avatar_files(root: str) -> bool:
+    """False for an empty project (only .gitkeep etc.): then "no avatar found" would be misleading."""
+    assets = os.path.join(root, "Assets")
+    return any(next(glob.iglob(os.path.join(assets, "**", pat), recursive=True), None) for pat in ("*.prefab", "*.unity"))
+
+
 def build_config(root: str, avatar: str | int | None = None, name: str | None = None, hide=(), scale=1.0,
                  params=None, log=print) -> dict:
     pr = Project(root)
@@ -324,6 +361,8 @@ def build_config(root: str, avatar: str | int | None = None, name: str | None = 
     elif avatar:
         cands = [c for c in cands if avatar.lower() in (c["label"] + " " + c["file"]).lower()]
     if not cands:
+        if not has_avatar_files(root):
+            raise SystemExit(EMPTY_PROJECT)
         raise SystemExit("No avatar (VRCAvatarDescriptor) found" + (f" for '{avatar}'" if avatar else ""))
     c = cands[0]
     desc = c["descriptor"] or {}
@@ -338,6 +377,9 @@ def build_config(root: str, avatar: str | int | None = None, name: str | None = 
             raise SystemExit(f"No humanoid FBX found behind {os.path.relpath(c['file'], pr.assets)}")
         fbx_guid = pr.guid_of(fbx)
         ov = pr.instance_overrides(inst, fbx_guid)
+        # which renderer is which: the real object names from Unity's import, if the Library has them
+        from unity_library import fbx_renderer_names  # noqa: PLC0415
+        names = fbx_renderer_names(root, fbx_guid)
     else:
         up = Unpacked(pr.docs(c["file"]), c["gameobject"])
         counts: dict[str, int] = {}

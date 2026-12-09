@@ -21,6 +21,10 @@ Ablauf im Fenster
   3. Einstellungen: Name, Größe, Umschalter aus deinem Expressions-Menü (z. B. Hörner, Jacke) und
      Teile zum Ausblenden. Die Auswahl gilt fest für die erzeugte Datei und wird pro Avatar gemerkt.
      "Vorschau aktualisieren" zeigt das Ergebnis mit den gewählten Einstellungen.
+     Live-3D-Vorschau: Über der Vorschau "3D (Browser, live)" wählen. Dein Browser öffnet sich mit
+     dem Avatar, mit der Maus drehst du ihn. Jeder Umschalter und jedes ausgeblendete Teil wirkt
+     sofort. Beim ersten Mal pro Avatar bereitet Blender das Modell vor (etwa 10-30 s). Die Farben
+     sind nur ungefähr, im Spiel sorgt ein eigener Toon-Shader für den Look.
   4. "Umwandeln". Mit dem Haken "Auch in den Avatar-Ordner der Mod legen" landet die Datei direkt
      in Pummel Party (BepInEx\data\avatar-skins). Dauert einige Minuten.
 

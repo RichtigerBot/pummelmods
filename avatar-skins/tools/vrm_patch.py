@@ -125,6 +125,57 @@ def encode_image(path: str, max_side: int) -> tuple[bytes, str]:
         return buf.getvalue(), "image/png"
 
 
+_BLENDER_SUFFIX = re.compile(r"\.\d{3}$")
+
+
+def spec_lookup(name: str, by_name: dict):
+    """Value for a glb material name (<Mesh>_<FBX material>), also with Blender's .NNN suffix."""
+    if name in by_name:
+        return by_name[name]
+    return by_name.get(_BLENDER_SUFFIX.sub("", name))
+
+
+def set_alpha_modes(js: dict, spec: dict) -> dict[str, int]:
+    """glTF alphaMode/alphaCutoff from the spec (Blender 5 writes BLEND for every material with linked alpha) and the
+    material colour's alpha as baseColorFactor alpha. Returns a count per mode."""
+    by_name = {}
+    for mesh, ms in spec.get("meshes", {}).items():
+        for slot, s in ms.get("slots", {}).items():
+            if s.get("alpha_mode"):
+                by_name[f"{mesh}_{slot}"] = s
+    counts: dict[str, int] = {}
+    for m in js.get("materials", []):
+        s = spec_lookup(m.get("name", ""), by_name)
+        if s is None:
+            continue
+        mode = s["alpha_mode"]
+        m["alphaMode"] = mode
+        m.pop("alphaCutoff", None)
+        if mode == "MASK":
+            m["alphaCutoff"] = float(s.get("alpha_cutoff", 0.5))
+        if mode != "OPAQUE":
+            pbr = m.setdefault("pbrMetallicRoughness", {})
+            f = list(pbr.get("baseColorFactor", [1.0, 1.0, 1.0, 1.0]))
+            color = s.get("color") or []
+            f[3] = float(color[3]) if len(color) > 3 else 1.0
+            if f != [1.0, 1.0, 1.0, 1.0]:
+                pbr["baseColorFactor"] = f
+        counts[mode] = counts.get(mode, 0) + 1
+    return counts
+
+
+def patch_alpha_file(path: str, spec_path: str):
+    """set_alpha_modes on a glb file in place (3D preview model)."""
+    with open(spec_path, encoding="utf-8") as f:
+        spec = json.load(f)
+    with open(path, "rb") as f:
+        js, binary = read_glb(f.read())
+    counts = set_alpha_modes(js, spec)
+    with open(path, "wb") as f:
+        f.write(write_glb(js, binary))
+    return counts
+
+
 def add_toon(js: dict, binary: bytes, spec: dict, max_side: int = 512, encode=encode_image) -> tuple[bytes, int]:
     """Attach toon descriptions from the spec to the glb materials (extras.avatarSkinsToon).
     Material names in the glb: <Mesh>_<FBX material>. Returns (new BIN, number of materials)."""
@@ -152,7 +203,7 @@ def add_toon(js: dict, binary: bytes, spec: dict, max_side: int = 512, encode=en
 
     count = 0
     for m in js.get("materials", []):
-        toon = by_name.get(m.get("name", "").split(".")[0])
+        toon = spec_lookup(m.get("name", ""), by_name)
         if toon is None:
             continue
         m.setdefault("extras", {})["avatarSkinsToon"] = replace_textures(toon, index_of)
@@ -168,8 +219,8 @@ def set_scale(js: dict, scale: float):
 def main(argv):
     src, dst, title, meta = argv[1], argv[2], argv[3], argv[4]
     spec_path = argv[5] if len(argv) > 5 else None
-    with open(meta, encoding="utf-8") as f:
-        human = humanoid_from_meta(f.read())
+    from unity_assets import read_text  # noqa: PLC0415
+    human = humanoid_from_meta(read_text(meta))
     with open(src, "rb") as f:
         js, binary = read_glb(f.read())
     missing = add_vrm(js, human, title)
@@ -177,6 +228,7 @@ def main(argv):
         with open(spec_path, encoding="utf-8") as f:
             spec = json.load(f)
         binary, n = add_toon(js, binary, spec)
+        print(f"Alpha modes: {set_alpha_modes(js, spec)}")
         set_scale(js, spec.get("scale", 1.0))
         print(f"Toon values on {n} materials, images total: {len(js.get('images', []))}")
     with open(dst, "wb") as f:

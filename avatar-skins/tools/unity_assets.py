@@ -33,9 +33,23 @@ def parse_unity_yaml(text: str) -> dict[int, tuple[int, dict]]:
     return out
 
 
+def decode_text(data: bytes) -> str:
+    """Unity writes UTF-8, but files from older tools or hand edits can be Windows-1252 (e.g. "è" as 0xE8)."""
+    if data.startswith(b"\xef\xbb\xbf"):
+        data = data[3:]
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        return data.decode("cp1252", errors="replace")
+
+
+def read_text(path: str) -> str:
+    with open(path, "rb") as f:
+        return decode_text(f.read())
+
+
 def load_unity_yaml(path: str) -> dict[int, tuple[int, dict]]:
-    with open(path, encoding="utf-8") as f:
-        return parse_unity_yaml(f.read())
+    return parse_unity_yaml(read_text(path))
 
 
 def read_guid(meta_path: str) -> str | None:
@@ -44,10 +58,36 @@ def read_guid(meta_path: str) -> str | None:
     return m.group(1) if m else None
 
 
+IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".tga", ".psd", ".bmp", ".tif", ".tiff")
+
+
+def textures_by_name(paths, near: str) -> dict[str, str]:
+    """Image file name (lower case) -> path; with duplicates the one closest to `near` (e.g. the FBX folder)."""
+    near_parts = os.path.normpath(near).split(os.sep)
+
+    def closeness(p):
+        parts = os.path.normpath(p).split(os.sep)
+        common = 0
+        for a, b in zip(parts, near_parts):
+            if a != b:
+                break
+            common += 1
+        return (common, -len(parts))
+
+    res: dict[str, str] = {}
+    for p in paths:
+        if not p.lower().endswith(IMAGE_EXTS):
+            continue
+        k = os.path.basename(p).lower()
+        if k not in res or closeness(p) > closeness(res[k]):
+            res[k] = p
+    return res
+
+
 class GuidIndex:
     """guid -> path for all files below an Assets folder."""
 
-    def __init__(self, assets_dir: str, exts=(".mat", ".anim", ".png", ".jpg", ".jpeg", ".tga", ".psd", ".controller", ".asset", ".fbx", ".prefab")):
+    def __init__(self, assets_dir: str, exts=(".mat", ".anim", ".controller", ".asset", ".fbx", ".prefab") + IMAGE_EXTS):
         self.paths: dict[str, str] = {}
         for meta in glob.glob(os.path.join(assets_dir, "**", "*.meta"), recursive=True):
             target = meta[:-5]
@@ -72,6 +112,7 @@ class Material:
     floats: dict[str, float]
     colors: dict[str, tuple[float, float, float, float]]
     textures: dict[str, str | None]  # property -> guid
+    tex_st: dict = field(default_factory=dict)  # property -> [scale x, scale y, offset x, offset y]
 
     @staticmethod
     def from_doc(doc: dict) -> "Material":
@@ -87,8 +128,14 @@ class Material:
         floats = {k: float(v) for k, v in flat("m_Floats").items()}
         colors = {k: (float(v.get("r", 1)), float(v.get("g", 1)), float(v.get("b", 1)), float(v.get("a", 1)))
                   for k, v in flat("m_Colors").items() if isinstance(v, dict)}
-        textures = {k: ref_guid(v.get("m_Texture")) for k, v in flat("m_TexEnvs").items() if isinstance(v, dict)}
-        return Material(doc.get("m_Name", ""), floats, colors, textures)
+        texenvs = {k: v for k, v in flat("m_TexEnvs").items() if isinstance(v, dict)}
+        textures = {k: ref_guid(v.get("m_Texture")) for k, v in texenvs.items()}
+
+        def st(v):
+            sc, of = v.get("m_Scale") or {}, v.get("m_Offset") or {}
+            return [float(sc.get("x", 1)), float(sc.get("y", 1)), float(of.get("x", 0)), float(of.get("y", 0))]
+
+        return Material(doc.get("m_Name", ""), floats, colors, textures, {k: st(v) for k, v in texenvs.items()})
 
     @staticmethod
     def load(path: str) -> "Material":
@@ -102,11 +149,20 @@ class Material:
 _TILE = re.compile(r"^_UDIMDiscardRow(\d)_(\d)(?:_.+)?$")
 
 
-def discarded_tiles(floats: dict[str, float]) -> list[tuple[int, int]]:
-    """Hidden UDIM tiles (row, column) when UDIM discard is on. Renamed variants (…_Hoodie) count too."""
+def discarded_tiles(floats: dict[str, float], suffix: str | None = None) -> list[tuple[int, int]]:
+    """Hidden UDIM tiles (row, column) when UDIM discard is on. Without suffix renamed variants (…_Hoodie) count
+    too. With the suffix the animations use (…_Hair1), that variant decides per tile and older leftovers of
+    earlier renames (…_Hair) are ignored; tiles without that variant fall back to the plain property."""
     if floats.get("_EnableUDIMDiscardOptions", 0) < 0.5:
         return []
     tiles = set()
+    if suffix:
+        cells = {(int(m.group(1)), int(m.group(2))) for k in floats if (m := _TILE.match(k))}
+        for r, c in cells:
+            v = floats.get(f"_UDIMDiscardRow{r}_{c}_{suffix}", floats.get(f"_UDIMDiscardRow{r}_{c}", 0.0))
+            if v >= 0.5:
+                tiles.add((r, c))
+        return sorted(tiles)
     for k, v in floats.items():
         m = _TILE.match(k)
         if m and v >= 0.5:

@@ -288,6 +288,16 @@ namespace AvatarSkins
                     m.renderQueue = 2450;
                 }
             }
+            else if (md.AlphaMode == "BLEND" && m.shader.name == "Standard")
+            {
+                m.SetFloat("_Mode", 2); // Fade
+                m.SetInt("_SrcBlend", (int)UnityEngine.Rendering.BlendMode.SrcAlpha);
+                m.SetInt("_DstBlend", (int)UnityEngine.Rendering.BlendMode.OneMinusSrcAlpha);
+                m.SetInt("_ZWrite", 0);
+                m.EnableKeyword("_ALPHABLEND_ON");
+                m.SetOverrideTag("RenderType", "Transparent");
+                m.renderQueue = 3000;
+            }
             if (m.shader.name == "Standard")
             {
                 if (m.HasProperty("_Glossiness")) m.SetFloat("_Glossiness", 0.1f);

@@ -8,6 +8,7 @@ import sys
 import threading
 import time
 import tkinter as tk
+import webbrowser
 from tkinter import filedialog, messagebox, ttk
 
 import convert
@@ -66,6 +67,10 @@ class App:
         self.hide_vars: dict[str, tk.BooleanVar] = {}
         self.param_widgets: dict[str, tuple] = {}  # parameter -> (kind, variable, mapping)
         self.game_dirs = convert.game_avatar_dirs()
+        self.viewer = None  # viewer.ViewerServer, started on first use of the 3D preview
+        self.live = None
+        self._viewer_opened = False
+        self._change_job = None
         root.title(T("Avatar Skins – Converter"))
         root.geometry("1280x900")
         root.minsize(900, 600)
@@ -112,9 +117,14 @@ class App:
         # preview
         vf = ttk.Labelframe(top, text=T("Preview"))
         top.add(vf, weight=1)
+        mrow = ttk.Frame(vf)
+        mrow.pack(fill="x", padx=6, pady=(4, 0))
+        self.pvmode = tk.StringVar(value=self.st.get("preview_mode", "image"))
+        for val, lab in (("image", T("Image")), ("3d", T("3D (browser, live)"))):
+            ttk.Radiobutton(mrow, text=lab, value=val, variable=self.pvmode, command=self.on_preview_mode).pack(side="left", padx=(0, 8))
         self.pv = ttk.Label(vf, text=T("Choose an avatar"), anchor="center", foreground="gray", width=36)
         self.pv.pack(fill="both", expand=True, padx=6, pady=4)
-        self.pvbtn = ttk.Button(vf, text=T("Update preview"), command=lambda: self.start_preview(force=True))
+        self.pvbtn = ttk.Button(vf, text=T("Update preview"), command=self.on_preview_button)
         self.pvbtn.pack(pady=(0, 6))
         self._pvimg = None
 
@@ -285,7 +295,7 @@ class App:
 
     def _interrupt_preview(self, retry) -> bool:
         """If only a preview is running: cancel it and call retry again afterwards."""
-        if self.busy and self.job == "preview":
+        if self.busy and self.job in ("preview", "viewer"):
             self.cancel = True
             self.root.after(300, retry)
             return True
@@ -310,7 +320,8 @@ class App:
             rel = os.path.relpath(c["file"], p["path"])
             self.alist.insert("end", f"{c['label']}   ({rel})" + (T("  · uploaded") if c["blueprint"].startswith("avtr_") else ""))
         if not cands:
-            self.ainfo.configure(text=T("No avatar (VRCAvatarDescriptor) found."))
+            from project_config import EMPTY_PROJECT, has_avatar_files  # noqa: PLC0415
+            self.ainfo.configure(text=T("No avatar (VRCAvatarDescriptor) found.") if has_avatar_files(p["path"]) else T(EMPTY_PROJECT))
             return
         self.ainfo.configure(text=T("{n} avatar(s). ", n=len(cands)) + (T("Selected automatically.") if len(cands) == 1 else T("Please choose.")))
         idx = 0
@@ -352,10 +363,12 @@ class App:
         n = len(opts["menu"])
         self.ainfo.configure(text=T("{name}: {menu} toggles in the menu, {params} parameters, {mats} materials.",
                                         name=c["label"], menu=n, params=len(opts["params"]), mats=len(opts["materials"])))
-        self.start_preview()
+        self.refresh_preview()
 
     def _clear_options(self):
         self.cfg = self.opts = None
+        if self.viewer:
+            self.viewer.set_state(None)
         self.tog.clear()
         self.hid.clear()
         self.hide_vars.clear()
@@ -391,11 +404,13 @@ class App:
                 v = tk.DoubleVar(value=cur)
                 ttk.Label(fr, text="   " + entries[0]["short"]).grid(row=row, column=0, sticky="w")
                 ttk.Scale(fr, from_=0, to=1, variable=v).grid(row=row, column=1, sticky="ew", padx=4)
+                v.trace_add("write", self._changed)
                 self.param_widgets[pname] = ("float", v, None)
             elif len(entries) == 1:
                 e = entries[0]
                 v = tk.BooleanVar(value=abs(cur - e["value"]) < 1e-6)
                 ttk.Checkbutton(fr, text=e["short"], variable=v).grid(row=row, column=0, columnspan=2, sticky="w", padx=(12, 0))
+                v.trace_add("write", self._changed)
                 off = 0.0 if e["value"] != 0 else 1.0
                 self.param_widgets[pname] = ("toggle", v, (e["value"], off))
             else:
@@ -405,6 +420,7 @@ class App:
                 v = tk.StringVar(value=sel)
                 ttk.Label(fr, text="   " + pname).grid(row=row, column=0, sticky="w")
                 ttk.Combobox(fr, values=labels, textvariable=v, state="readonly").grid(row=row, column=1, sticky="ew", padx=4)
+                v.trace_add("write", self._changed)
                 self.param_widgets[pname] = ("choice", v, dict(zip(labels, values)))
             row += 1
         if self.allparams.get():
@@ -417,11 +433,13 @@ class App:
                 if p["type"] == "bool":
                     v = tk.BooleanVar(value=cur >= 0.5)
                     ttk.Checkbutton(fr, text=p["name"], variable=v).grid(row=row, column=0, columnspan=2, sticky="w")
+                    v.trace_add("write", self._changed)
                     self.param_widgets[p["name"]] = ("toggle", v, (1.0, 0.0))
                 else:
                     v = tk.StringVar(value=f"{cur:g}")
                     ttk.Label(fr, text=f"{p['name']} ({p['type']})").grid(row=row, column=0, sticky="w")
                     ttk.Entry(fr, textvariable=v, width=8).grid(row=row, column=1, sticky="w", padx=4)
+                    v.trace_add("write", self._changed)
                     self.param_widgets[p["name"]] = ("number", v, None)
                 row += 1
         if row == 0:
@@ -434,7 +452,9 @@ class App:
         for i, m in enumerate(self.opts["materials"]):
             v = tk.BooleanVar(value=m in shide)
             ttk.Checkbutton(self.hid.inner, text=m, variable=v).grid(row=i // 2, column=i % 2, sticky="w", padx=(0, 12))
+            v.trace_add("write", self._changed)
             self.hide_vars[m] = v
+        self._changed()
 
     def chosen_params(self) -> dict:
         """Only values that differ from the default."""
@@ -469,6 +489,8 @@ class App:
                     param_overrides=self.chosen_params())
 
     def show_preview(self, png: str | None):
+        if self.pvmode.get() == "3d":
+            return
         if not png or not os.path.isfile(png):
             self._pvimg = None
             self.pv.configure(image="", text=T("no preview"))
@@ -482,6 +504,85 @@ class App:
             return
         self._pvimg = img
         self.pv.configure(image=img, text="")
+
+    def on_preview_mode(self):
+        self.save(preview_mode=self.pvmode.get())
+        self.refresh_preview()
+
+    def on_preview_button(self):
+        if self.pvmode.get() == "3d":
+            self.start_viewer(open_browser=True)
+        else:
+            self.start_preview(force=True)
+
+    def refresh_preview(self):
+        if self.pvmode.get() == "3d":
+            self.pvbtn.configure(text=T("Open in browser"))
+            self.start_viewer()
+        else:
+            self.pvbtn.configure(text=T("Update preview"))
+            self.start_preview()
+
+    def _changed(self, *_):
+        """A toggle or hidden part changed: update the 3D preview right away (debounced)."""
+        if self.pvmode.get() != "3d" or not self.live:
+            return
+        if self._change_job:
+            self.root.after_cancel(self._change_job)
+        self._change_job = self.root.after(120, self._push_state)
+
+    def _push_state(self):
+        self._change_job = None
+        cfg = self.current_cfg()
+        if cfg and self.live:
+            self.live.update(cfg)
+
+    def _ensure_viewer(self):
+        if self.viewer:
+            return
+        import viewer  # noqa: PLC0415
+        texts = {k: T(v) for k, v in (
+            ("title", "Avatar Skins – 3D preview"), ("hint", "Drag: rotate · Wheel: zoom · Right drag: move"),
+            ("reset", "Reset view"), ("loading", "Loading model …"), ("waiting", "Choose an avatar in the converter."),
+            ("disconnected", "No connection to the converter.\nIs the converter window still open?"),
+            ("failed", "Model could not be loaded"))}
+        self.viewer = viewer.ViewerServer(texts)
+        self.live = viewer.LiveState(self.viewer, self.write)
+
+    def start_viewer(self, open_browser=False):
+        cfg = self.current_cfg()
+        self._pvimg = None
+        self._ensure_viewer()
+        url = self.viewer.url
+        self.pv.configure(image="", text=T("3D preview in the browser:\n{url}\n\nToggles here apply immediately.", url=url))
+        if open_browser or not self._viewer_opened:
+            self._viewer_opened = True
+            webbrowser.open(url)
+        if not cfg:
+            return
+        self.live.update(cfg)
+        glb = convert.viewer_model_path(cfg)
+        if os.path.isfile(glb):
+            self.viewer.set_message("")
+            self.viewer.set_model(glb, os.path.basename(glb))
+            return
+        if self.busy:
+            return
+        self.viewer.set_message(T("Preparing the 3D model …\n(Blender, about 10–30 s, only the first time)"))
+        blender = self.blender.get().strip() or None
+        self.cancel = False
+        self.stop.state(["!disabled"])
+
+        def done(path):
+            self.viewer.set_message("")
+            self.viewer.set_model(path, os.path.basename(path))
+        def work():
+            try:
+                return convert.make_viewer_model(cfg, blender, self.write, lambda: self.cancel)
+            except BaseException:
+                self.viewer.set_message(T("The 3D model could not be created (details in the converter window)."))
+                raise
+        self.bg(work, done, T("Preparing the 3D model …"), job="viewer")
 
     def start_preview(self, force=False):
         cfg = self.current_cfg()

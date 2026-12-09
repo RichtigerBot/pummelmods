@@ -5,7 +5,7 @@ import unittest
 sys.path.insert(0, os.path.dirname(__file__))
 
 from unity_assets import (Clip, Controller, Curve, blend, condition_holds, discarded_tiles, fully_dissolved,
-                          parse_unity_yaml, prefab_renderer_overrides, IF, IFNOT)
+                          parse_unity_yaml, prefab_renderer_overrides, decode_text, IF, IFNOT)
 from vrm_patch import add_vrm, read_glb, vrm_bone_name, write_glb
 from avatar_spec import pick, suffix_of
 
@@ -253,6 +253,16 @@ class ProjectConfigTests(unittest.TestCase):
         res2 = assign_targets(ov, slots, shapes, names.get, {22: "Body", 11: "Hair"})
         self.assertEqual(res2["Body"], 22)  # same object name wins
 
+    def test_targets_with_extra_material_layers(self):
+        # Rosary: the hair renderer has two materials (Hair 1, Hair 2) on a mesh with one submesh
+        from project_config import Overrides, assign_targets
+        ov = Overrides()
+        ov.materials = {11: {0: "gA", 1: "gB"}, 22: {0: "gH1", 1: "gH2"}}
+        slots = {"Body": ["Skin", "Nails"], "Hair": ["Hair Vamp"]}
+        names = {"gA": "Skin", "gB": "Nails", "gH1": "Hair 1", "gH2": "Hair 2"}
+        res = assign_targets(ov, slots, {"Body": 0, "Hair": 0}, names.get)
+        self.assertEqual(res, {"Body": 11, "Hair": 22})
+
     def test_unpacked_inactive_parts(self):
         from project_config import Unpacked
         docs = {
@@ -286,6 +296,91 @@ class PrefabTests(unittest.TestCase):
         self.assertEqual(ov[77].materials, {1: "matB"})
         self.assertEqual(ov[77].blendshapes, {3: 100.0})
         self.assertEqual(prefab_renderer_overrides(parse_unity_yaml(PREFAB), "andere"), {})
+
+
+class RenamedTileTests(unittest.TestCase):
+    def test_animated_suffix_wins_over_leftovers(self):
+        from avatar_spec import animated_suffix
+        from unity_assets import discarded_tiles
+        # Rosary hair: plain, _Hair (old) and _Hair1 (animated) variants with different values
+        floats = {"_EnableUDIMDiscardOptions": 1.0,
+                  "_UDIMDiscardRow2_2": 1.0, "_UDIMDiscardRow2_2_Hair": 0.0, "_UDIMDiscardRow2_2_Hair1": 0.0,
+                  "_UDIMDiscardRow1_1": 0.0, "_UDIMDiscardRow1_1_Hair": 1.0, "_UDIMDiscardRow1_1_Hair1": 0.0,
+                  "_UDIMDiscardRow3_0": 1.0}
+        anim = {"_UDIMDiscardRow2_2_Hair1": 0.0}
+        sfx = animated_suffix(floats, anim)
+        self.assertEqual(sfx, "Hair1")
+        self.assertEqual(discarded_tiles(floats, sfx), [(3, 0)])  # 3_0 has no _Hair1 variant: plain value
+        self.assertEqual(discarded_tiles(floats), [(1, 1), (2, 2), (3, 0)])  # without suffix: as before
+        self.assertIsNone(animated_suffix(floats, {"_Color": 1.0}))
+
+
+class EncodingTests(unittest.TestCase):
+    def test_utf8_and_bom(self):
+        self.assertEqual(decode_text("m_Name: Crème".encode("utf-8")), "m_Name: Crème")
+        self.assertEqual(decode_text(b"\xef\xbb\xbfm_Name: A"), "m_Name: A")
+
+    def test_windows_1252_fallback(self):
+        text = decode_text("--- !u!21 &2100000\nMaterial:\n  m_Name: Crème\n".encode("cp1252"))
+        self.assertIn("Crème", text)
+        self.assertEqual(parse_unity_yaml(text)[2100000][1]["m_Name"], "Crème")
+
+
+class ViewerTests(unittest.TestCase):
+    SPEC = {"meshes": {"Main": {
+        "slots": {"Hoodie": {"hidden": False, "discard_tiles": [[1, 2]], "discard_uv": 1, "hue_shift": 0.25,
+                             "color": [1, 0.5, 0.5, 1], "toon": {"x": 1}, "texture": "/p/t.png"},
+                  "Wings": {"hidden": True, "discard_tiles": [], "discard_uv": 0, "hue_shift": 0.0, "color": [1, 1, 1, 1]}},
+        "blendshapes_by_index": {"3": 100}, "blendshapes_by_name": {"Squish": 50.0}}}, "remove_meshes": []}
+
+    def test_state_from_spec(self):
+        import viewer
+        st = viewer.viewer_state(self.SPEC)
+        m = st["meshes"]["Main"]
+        self.assertEqual(m["slots"]["Hoodie"], {"hidden": False, "tiles": [[1, 2]], "uv": 1, "hue": 0.25, "color": [1.0, 0.5, 0.5]})
+        self.assertTrue(m["slots"]["Wings"]["hidden"])
+        self.assertEqual(m["shapesByIndex"], {"3": 100.0})
+        self.assertEqual(m["shapesByName"], {"Squish": 50.0})
+
+    def test_model_key_ignores_toggles(self):
+        import convert
+        cfg = {"fbx": "/p/a.fbx", "renderers": {"Main": {}}, "avatar": "x", "project": "/p", "name": "A", "scale": 1.0}
+        k = convert.viewer_key(cfg)
+        self.assertEqual(k, convert.viewer_key(dict(cfg, param_overrides={"Hoodie": 0}, hide_materials=["Wings"], name="B", scale=2)))
+        self.assertNotEqual(k, convert.viewer_key(dict(cfg, fbx="/p/b.fbx")))
+
+    def test_static_paths_stay_inside(self):
+        import viewer
+        self.assertTrue(viewer.safe_static("index.html"))
+        self.assertTrue(viewer.safe_static("vendor/three.module.js"))
+        for bad in ("../viewer.py", "vendor/../../viewer.py", "/etc/passwd", "..\\viewer.py", "", "vendor"):
+            self.assertIsNone(viewer.safe_static(bad), bad)
+
+    def test_server(self):
+        import json as _json
+        import threading
+        import urllib.error
+        import urllib.request
+        import viewer
+        srv = viewer.ViewerServer({"hint": "x"})
+        try:
+            get = lambda path: urllib.request.urlopen(srv.url + path, timeout=5)  # noqa: E731
+            self.assertIn(b"importmap", get("").read())
+            with self.assertRaises(urllib.error.HTTPError):  # without the token
+                urllib.request.urlopen(srv.url.rsplit("/", 2)[0] + "/index.html", timeout=5)
+            with self.assertRaises(urllib.error.HTTPError):  # no model yet
+                get("model.glb")
+            snap = _json.load(get("state"))
+            self.assertIsNone(snap["model"])
+            threading.Timer(0.2, lambda: srv.set_state({"meshes": {}})).start()
+            nxt = _json.load(get(f"state?since={snap['version']}"))  # long poll: returns after the change
+            self.assertEqual(nxt["state"], {"meshes": {}})
+            self.assertGreater(nxt["version"], snap["version"])
+            self.assertEqual(nxt["texts"], {"hint": "x"})
+            srv.set_model(__file__, "k1")
+            self.assertEqual(get("model.glb").read()[:6], open(__file__, "rb").read()[:6])
+        finally:
+            srv.close()
 
 
 class VrmTests(unittest.TestCase):
@@ -416,6 +511,343 @@ class I18nTests(unittest.TestCase):
             for m in re.finditer(r'\bT\(\s*("(?:[^"\\]|\\.)*"(?:\s*"(?:[^"\\]|\\.)*")*)', src):
                 text = eval("(" + m.group(1) + ")")  # noqa: S307  literal from our own source
                 self.assertIn(text, i18n.DE, f"{f}: {text!r}")
+
+
+class SampleFixTests(unittest.TestCase):
+    """Bugs from the sample of VRChat projects (task 008)."""
+
+    def test_swapped_renderers_with_same_slot_count(self):
+        # Lesi: body and accessories have 4 slots each, Unity names only contain the FBX names
+        from project_config import Overrides, assign_targets
+        ov = Overrides()
+        ov.materials = {11: {0: "s", 1: "b", 2: "m", 3: "ba"}, 22: {0: "bo", 1: "t", 2: "bi", 3: "n"}}
+        slots = {"Base": ["Skin", "Thong", "Bikini", "Nails"], "Acc": ["Metal", "Bow", "Melon", "Bandaid"]}
+        names = {"s": "!LesiSteel", "b": "!LesiBow", "m": "!LesiMelon", "ba": "!LesiBandaids",
+                 "bo": "!LesiBody", "t": "!LesiThongMaid", "bi": "!LesiBikiniMaid", "n": "!LesiNails"}
+        for order in (ov.materials, dict(reversed(list(ov.materials.items())))):
+            ov.materials = order
+            self.assertEqual(assign_targets(ov, slots, {"Base": 0, "Acc": 0}, names.get), {"Base": 22, "Acc": 11})
+
+    def test_swapped_renderers_shared_word(self):
+        # Ray: cat tail and glasses have 3 slots each; only "Straps" / "Tail Strap" connects them
+        from project_config import Overrides, assign_targets
+        ov = Overrides()
+        ov.materials = {11: {0: "si", 1: "gl", 2: "le"}, 22: {0: "hp", 1: "ts", 2: "si"}}
+        slots = {"Tail": ["1", "Straps", "Metal"], "Glasses": ["Metal.001", "Material.002", "Material"]}
+        names = {"si": "M Silver", "gl": "Glasses", "le": "Lens", "hp": "Hair Pink 3", "ts": "Tail Strap"}
+        for order in (ov.materials, dict(reversed(list(ov.materials.items())))):
+            ov.materials = order
+            self.assertEqual(assign_targets(ov, slots, {"Tail": 0, "Glasses": 0}, names.get), {"Tail": 22, "Glasses": 11})
+
+    def test_single_slot_parts_by_object_name(self):
+        from project_config import Overrides, assign_targets
+        ov = Overrides()
+        ov.materials = {11: {0: "j"}, 22: {0: "sh"}, 33: {0: "he"}}
+        slots = {"Bottoms - Shorts": ["Nonsense SET"], "Top - Jersey": ["FABRIC 1_FRONT_1360.002"], "C | Heels": ["Material.001"]}
+        names = {"j": "Jersey", "sh": "Shorts", "he": "Heels"}
+        res = assign_targets(ov, slots, {k: 0 for k in slots}, names.get)
+        self.assertEqual(res, {"Bottoms - Shorts": 22, "Top - Jersey": 11, "C | Heels": 33})
+
+    def test_tie_broken_by_similarity(self):
+        from project_config import Overrides, assign_targets
+        ov = Overrides()
+        ov.materials = {11: {0: "big"}, 22: {0: "small"}}
+        slots = {"Rings": ["Rings"], "Status Rings Small": ["Status Rings Small"]}
+        names = {"big": "Status Ring Big", "small": "Status Ring Smoll"}
+        for order in (ov.materials, dict(reversed(list(ov.materials.items())))):
+            ov.materials = order
+            self.assertEqual(assign_targets(ov, slots, {k: 0 for k in slots}, names.get)["Status Rings Small"], 22)
+
+    def test_name_score(self):
+        from project_config import name_score
+        self.assertEqual(name_score("Skin", "skin"), 2)
+        self.assertEqual(name_score("!LesiThongMaid", "Thong"), 1)
+        self.assertEqual(name_score("Tail Strap", "Straps"), 1)
+        self.assertEqual(name_score("Hair 1", "Hair Vamp"), 1)  # "hair"
+        self.assertEqual(name_score("M Silver", "Metal"), 0)
+        self.assertEqual(name_score("ab", "abc"), 0)  # too short to count
+        self.assertEqual(name_score(None, "Skin"), 0)
+        self.assertEqual(name_score("!LesiSteel", "Lesi_base", shared_part=False), 0)
+        # tie-breaker: the more similar name wins (Killjoy)
+        from project_config import name_similarity
+        self.assertGreater(name_similarity("Status Ring Smoll", "Status Rings Small"), name_similarity("Status Ring Smoll", "Rings"))
+
+    def _blender_export(self):
+        import types
+        for mod in ("bpy", "bmesh"):
+            sys.modules.setdefault(mod, types.ModuleType(mod))
+        import blender_export
+        return blender_export
+
+    def test_slot_key_keeps_dots(self):
+        be = self._blender_export()
+        slots = {"Material.003": 1, "Met.001": 1, "Skin": 1, "x" * 70: 1}
+        self.assertEqual(be.slot_key("Material.003", slots), "Material.003")
+        self.assertEqual(be.slot_key("Met.001", slots), "Met.001")
+        self.assertEqual(be.slot_key("Skin.001", slots), "Skin")   # duplicate name renamed by Blender
+        self.assertIsNone(be.slot_key("Material", slots))
+        self.assertIsNone(be.slot_key("Material.004", slots))
+        self.assertEqual(be.slot_key("x" * 63, slots), "x" * 70)   # cut at 63 bytes by Blender
+        self.assertIsNone(be.slot_key("", slots))
+
+    def test_texture_by_file_name(self):
+        be = self._blender_export()
+        from unity_assets import textures_by_name
+        paths = ["/p/Assets/Other/Tex/Face.png", "/p/Assets/Avi/FBX/Textures/Face.png", "/p/Assets/Avi/Body.PNG",
+                 "/p/Assets/Avi/Body.mat", "/p/Assets/Avi/Matcap.bmp"]
+        idx = textures_by_name(paths, "/p/Assets/Avi/FBX")
+        self.assertEqual(idx["face.png"], "/p/Assets/Avi/FBX/Textures/Face.png")  # closest to the FBX
+        self.assertIn("matcap.bmp", idx)
+        self.assertNotIn("body.mat", idx)
+        self.assertEqual(be.best_texture("C:\\Users\\x\\Desktop\\body.png", idx), "/p/Assets/Avi/Body.PNG")
+        self.assertIsNone(be.best_texture("C:/Users/x/missing.png", idx))
+
+    def test_empty_project(self):
+        import tempfile
+        from project_config import has_avatar_files
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, "Assets", "Avi"))
+            open(os.path.join(d, "Assets", ".gitkeep"), "w").close()
+            self.assertFalse(has_avatar_files(d))
+            open(os.path.join(d, "Assets", "Avi", "Avi.prefab"), "w").close()
+            self.assertTrue(has_avatar_files(d))
+
+
+def _serialized_file(renderers: dict) -> bytes:
+    """Tiny Unity serialized file (format 22, type trees) with GameObjects and SkinnedMeshRenderers."""
+    import struct
+
+    def tree(nodes):
+        buf, offs = b"", {}
+        for _, t, n in nodes:
+            for w in (t, n):
+                if w not in offs:
+                    offs[w] = len(buf)
+                    buf += w.encode() + b"\0"
+        out = struct.pack("<ii", len(nodes), len(buf))
+        for i, (lvl, t, n) in enumerate(nodes):
+            out += struct.pack("<HBBIIiiIQ", 1, lvl, 0, offs[t], offs[n], -1, i, 0, 0)
+        return out + buf + struct.pack("<i", 0)
+
+    go_tree = tree([(0, "GameObject", "Base"), (1, "string", "m_Name")])
+    smr_tree = tree([(0, "SkinnedMeshRenderer", "Base"), (1, "PPtr<GameObject>", "m_GameObject"),
+                     (2, "int", "m_FileID"), (2, "SInt64", "m_PathID")])
+    data, objs = b"", []
+    for i, (fid, name) in enumerate(renderers.items()):
+        go = struct.pack("<i", len(name)) + name.encode()
+        go += b"\0" * (-len(go) % 4)
+        objs.append((1000 + i, len(data), len(go), 0))
+        data += go
+        smr = struct.pack("<iq", 0, 1000 + i) + b"\0" * 4
+        objs.append((fid, len(data), 12, 1))
+        data += smr
+    meta = b"2022\0" + struct.pack("<i?i", -2, True, 2)
+    for cid, tr in ((1, go_tree), (137, smr_tree)):
+        meta += struct.pack("<i?h", cid, False, -1) + b"\0" * 16 + tr
+    meta += struct.pack("<i", len(objs))
+    for pid, start, size, ti in objs:
+        meta += b"\0" * (-(48 + len(meta)) % 4) + struct.pack("<qqIi", pid, start, size, ti)
+    data_off = 48 + len(meta) + (-(48 + len(meta)) % 16)
+    head = struct.pack(">IIII", 0, 0, 22, 0) + b"\0\0\0\0" + struct.pack(">Iqqq", len(meta), data_off + len(data), data_off, 0)
+    return head + meta + b"\0" * (data_off - 48 - len(meta)) + data
+
+
+class UnityLibraryTests(unittest.TestCase):
+    def test_renderer_names_from_library(self):
+        import tempfile
+        import unity_library as U
+        guid = "499dc50bf1d482f4894ee6d7097e84ba"
+        art = "756a6ca9acdeaf5db07f62396506094f"
+        with tempfile.TemporaryDirectory() as d:
+            lib = os.path.join(d, "Library")
+            os.makedirs(os.path.join(lib, "Artifacts", art[:2]))
+            with open(os.path.join(lib, "Artifacts", art[:2], art), "wb") as f:
+                f.write(_serialized_file({7646063988023458864: "Lesi_base", -8278386855047272662: "Lesi_hair"}))
+            with open(os.path.join(lib, "ArtifactDB"), "wb") as f:  # GUID, then the artifact hash 80 bytes later
+                f.write(b"\x11" * 64 + U._guid_bytes(guid) + b"\0" * 64 + bytes.fromhex(art) + b"\0" * 64)
+            self.assertEqual(U.fbx_renderer_names(d, guid),
+                             {7646063988023458864: "Lesi_base", -8278386855047272662: "Lesi_hair"})
+            self.assertEqual(U.fbx_renderer_names(d, "ab" * 16), {})  # GUID not in the database
+        self.assertEqual(U.fbx_renderer_names("/nonexistent", guid), {})
+
+    def test_guid_byte_order(self):
+        from unity_library import _guid_bytes
+        self.assertEqual(_guid_bytes("499dc50bf1d482f4894ee6d7097e84ba")[:4].hex(), "94d95cb0")
+
+
+class DecalTests(unittest.TestCase):
+    def _be(self):
+        import types
+        for mod in ("bpy", "bmesh"):
+            sys.modules.setdefault(mod, types.ModuleType(mod))
+        import blender_export
+        return blender_export
+
+    def test_decal_values(self):
+        from toon_params import Props, decals
+        floats = {"_DecalEnabled": 1, "_DecalBlendType": 2, "_DecalRotation": 90,
+                  "_DecalEnabled1": 1, "_DecalBlendAlpha1": 0,                      # faded out by a toggle
+                  "_DecalEnabled2": 1, "_DecalTexture2UV": 1,                       # other UV channel: skipped
+                  "_DecalEnabled3": 1, "_DecalBlendType3": 18, "_DecalBlendAlpha3_Tattoo": 0.5}  # 7.3 subtract
+        colors = {"_DecalColor": (1, 0, 0, 1), "_DecalPosition": (0.25, 0.75, 0, 0), "_DecalScale": (0.5, 0.5, 1, 0)}
+        textures = {"_DecalTexture": "g1"}
+        p = Props(floats, colors, textures, "Tattoo", {"g1": "/p/decal.png"}.get)
+        res, skipped = decals(p, {"_DecalTexture": [2, 2, 0, 0]})
+        self.assertEqual(skipped, 1)
+        self.assertEqual(len(res), 2)
+        d0, d3 = res
+        self.assertEqual(d0["texture"], "/p/decal.png")
+        self.assertEqual((d0["blend"], d0["rotation"], d0["position"], d0["scale"], d0["st"]),
+                         (2, 90, [0.25, 0.75], [0.5, 0.5], [2, 2, 0, 0]))
+        self.assertEqual((d3["blend"], d3["alpha"], d3["maskChannel"], d3["texture"]), (7, 0.5, 3, None))
+
+    def test_decal_uv(self):
+        import numpy as np
+        be = self._be()
+        d = {"position": [0.5, 0.5], "scale": [0.5, 0.25], "rotation": 0}
+        u, v = be.decal_uv(np.array([0.5, 0.25, 0.75]), np.array([0.5, 0.375, 0.625]), d)
+        np.testing.assert_allclose(u, [0.5, 0, 1], atol=1e-6)
+        np.testing.assert_allclose(v, [0.5, 0, 1], atol=1e-6)
+        d["rotation"] = 90  # a point right of the centre ends up above it
+        u, v = be.decal_uv(np.array([0.6]), np.array([0.5]), dict(d, scale=[1, 1]))
+        np.testing.assert_allclose([u[0], v[0]], [0.5, 0.6], atol=1e-6)
+
+    def test_bake_replace_multiply_alpha_mask(self):
+        import numpy as np
+        be = self._be()
+        w = h = 8
+        base = np.ones((w * h, 4), np.float32)
+        red = {"position": [0.5, 0.5], "scale": [0.5, 0.5], "color": [1, 0, 0, 1], "blend": 0}
+        out = be.bake_decal_pixels(base, w, h, [(red, None)]).reshape(h, w, 4)
+        np.testing.assert_allclose(out[4, 4, :3], [1, 0, 0], atol=1e-5)  # centre
+        np.testing.assert_allclose(out[0, 0, :3], [1, 1, 1], atol=1e-5)  # outside the decal
+        half = dict(red, alpha=0.5)
+        out = be.bake_decal_pixels(base, w, h, [(half, None)]).reshape(h, w, 4)
+        self.assertTrue(0.5 < out[4, 4, 1] < 0.8)  # mixed in linear space, shown as sRGB
+        grey = np.full((w * h, 4), 0.5, np.float32)
+        mul = dict(red, color=[0.5, 1, 1, 1], blend=2, scale=[1, 1])
+        out = be.bake_decal_pixels(grey, w, h, [(mul, None)]).reshape(h, w, 4)
+        self.assertLess(out[4, 4, 0], 0.5)
+        np.testing.assert_allclose(out[4, 4, 1:3], [0.5, 0.5], atol=1e-5)
+        mask = np.zeros((2, 2, 4), np.float32)
+        mask[:, :, 1] = 1  # only channel G open
+        out = be.bake_decal_pixels(base, w, h, [(dict(red, maskChannel=0), None)], mask).reshape(h, w, 4)
+        np.testing.assert_allclose(out[4, 4, :3], [1, 1, 1], atol=1e-5)
+        out = be.bake_decal_pixels(base, w, h, [(dict(red, maskChannel=1), None)], mask).reshape(h, w, 4)
+        np.testing.assert_allclose(out[4, 4, :3], [1, 0, 0], atol=1e-5)
+
+    def test_bake_texture_and_tiling(self):
+        import numpy as np
+        be = self._be()
+        w = h = 8
+        base = np.zeros((w * h, 4), np.float32)
+        tex = np.zeros((2, 2, 4), np.float32)
+        tex[..., 1] = 1
+        tex[..., 3] = 1
+        tex[1, :, 3] = 0  # upper half transparent
+        d = {"position": [0.5, 0.5], "scale": [0.5, 0.5], "color": [1, 1, 1, 1], "blend": 8}
+        out = be.bake_decal_pixels(base, w, h, [(d, tex)]).reshape(h, w, 4)
+        self.assertGreater(out[2, 3, 1], 0.9)   # lower part of the decal: green added
+        self.assertLess(out[5, 3, 1], 0.1)      # upper part: transparent
+        out = be.bake_decal_pixels(base, w, h, [(dict(d, tiled=True), tex)]).reshape(h, w, 4)
+        self.assertGreater(out[0, 0, 1], 0.5)   # tiled: repeats outside the rectangle
+
+    def test_blend_modes(self):
+        import numpy as np
+        be = self._be()
+        b, c = np.array([[0.25, 0.5, 0.75]]), np.array([[0.5, 0.5, 0.5]])
+        np.testing.assert_allclose(be.blend_colors(b, c, 1), [[0.25, 0.5, 0.5]])
+        np.testing.assert_allclose(be.blend_colors(b, c, 5), [[0.5, 0.5, 0.75]])
+        np.testing.assert_allclose(be.blend_colors(b, c, 7), [[0, 0, 0.25]])
+        np.testing.assert_allclose(be.blend_colors(b, c, 8), [[0.75, 1, 1]])
+        np.testing.assert_allclose(be.blend_colors(b, c, 20), [[0.375, 0.75, 1.125]])
+
+
+class AlphaTests(unittest.TestCase):
+    def _alpha(self, floats, textures=None, st=None):
+        from toon_params import Props, alpha
+        return alpha(Props(floats, {}, textures or {}, None, {"g": "/p/mask.png"}.get), st or {})
+
+    def test_modes(self):
+        self.assertEqual(self._alpha({}), {"alpha_mode": "OPAQUE"})
+        self.assertEqual(self._alpha({"_Mode": 1, "_Cutoff": 0.3}), {"alpha_mode": "MASK", "alpha_cutoff": 0.3})
+        self.assertEqual(self._alpha({"_Mode": 1}), {"alpha_mode": "MASK", "alpha_cutoff": 0.5})
+        self.assertEqual(self._alpha({"_Mode": 2, "_Cutoff": 0.002}), {"alpha_mode": "BLEND", "alpha_cutoff": 0.0})
+        self.assertEqual(self._alpha({"_Mode": 3})["alpha_mode"], "BLEND")
+        self.assertEqual(self._alpha({"_Mode": 9, "_Cutoff": 0.1}), {"alpha_mode": "BLEND", "alpha_cutoff": 0.1})
+        # Force Opaque overrides every preset (Poiyomi sets alpha to 1 before clip/blend)
+        self.assertEqual(self._alpha({"_Mode": 1, "_AlphaForceOpaque": 1}), {"alpha_mode": "OPAQUE"})
+
+    def test_alpha_map_and_mod(self):
+        a = self._alpha({"_Mode": 2, "_AlphaMod": -0.25, "_AlphaMaskInvert": 1, "_AlphaMaskScale": 2},
+                        {"_AlphaMask": "g"}, {"_AlphaMask": [2, 1, 0, 0]})
+        self.assertEqual(a["alpha_mod"], -0.25)
+        self.assertEqual(a["alpha_mask"], {"texture": "/p/mask.png", "mode": 2, "invert": True, "scale": 2.0,
+                                           "offset": 0.0, "st": [2, 1, 0, 0]})
+        self.assertNotIn("alpha_mask", self._alpha({"_Mode": 2, "_MainAlphaMaskMode": 0}, {"_AlphaMask": "g"}))
+        self.assertNotIn("alpha_mask", self._alpha({"_Mode": 2, "_AlphaMaskUV": 1}, {"_AlphaMask": "g"}))
+
+    def test_alpha_pixels(self):
+        import numpy as np
+        import types
+        for mod in ("bpy", "bmesh"):
+            sys.modules.setdefault(mod, types.ModuleType(mod))
+        import blender_export as be
+        px = np.ones((2, 4), np.float32) * [1, 1, 1, 0.8]
+        mask = np.zeros((1, 2, 4), np.float32)
+        mask[0, 1] = 1  # left half black, right half white
+        s = {"alpha_mask": {"mode": 2, "invert": False, "scale": 1.0, "offset": 0.0, "st": [1, 1, 0, 0]}}
+        np.testing.assert_allclose(be.alpha_pixels(px, 2, 1, s, mask)[:, 3], [0, 0.8])
+        s["alpha_mask"]["invert"] = True
+        np.testing.assert_allclose(be.alpha_pixels(px, 2, 1, s, mask)[:, 3], [0.8, 0])
+        s["alpha_mask"].update(mode=1, invert=False)
+        np.testing.assert_allclose(be.alpha_pixels(px, 2, 1, s, mask)[:, 3], [0, 1])
+        np.testing.assert_allclose(be.alpha_pixels(px, 2, 1, {"alpha_mod": 0.5})[:, 3], [1, 1])
+        np.testing.assert_allclose(be.alpha_pixels(px, 2, 1, {"alpha_mod": -0.3})[:, 3], [0.5, 0.5], atol=1e-6)
+        np.testing.assert_allclose(px[:, 3], [0.8, 0.8])  # input unchanged
+
+    def test_set_alpha_modes(self):
+        from vrm_patch import set_alpha_modes
+        spec = {"meshes": {"Body": {"slots": {
+            "Skin": {"alpha_mode": "OPAQUE", "color": [1, 1, 1, 1]},
+            "Hair": {"alpha_mode": "MASK", "alpha_cutoff": 0.3, "color": [1, 1, 1, 1]},
+            "Veil": {"alpha_mode": "BLEND", "color": [1, 0.5, 1, 0.4]}}}}}
+        js = {"materials": [{"name": "Body_Skin", "alphaMode": "BLEND"},
+                            {"name": "Body_Hair.001", "alphaMode": "BLEND"},
+                            {"name": "Body_Veil", "alphaMode": "BLEND",
+                             "pbrMetallicRoughness": {"baseColorFactor": [1, 1, 1, 1]}},
+                            {"name": "Other", "alphaMode": "BLEND"}]}
+        counts = set_alpha_modes(js, spec)
+        self.assertEqual(counts, {"OPAQUE": 1, "MASK": 1, "BLEND": 1})
+        skin, hair, veil, other = js["materials"]
+        self.assertEqual(skin["alphaMode"], "OPAQUE")
+        self.assertEqual((hair["alphaMode"], hair["alphaCutoff"]), ("MASK", 0.3))
+        self.assertEqual(veil["pbrMetallicRoughness"]["baseColorFactor"], [1, 1, 1, 0.4])
+        self.assertEqual(other["alphaMode"], "BLEND")  # not from Unity: left as Blender wrote it
+
+
+class NormalMapTests(unittest.TestCase):
+    def test_normal(self):
+        import tempfile
+        from toon_params import Props, normal, replace_textures, texture_paths, toon_params
+        with tempfile.TemporaryDirectory() as d:
+            nm, hm = os.path.join(d, "n.png"), os.path.join(d, "h.png")
+            open(nm + ".meta", "w").write("TextureImporter:\n  convertToNormalMap: 0\n")
+            open(hm + ".meta", "w").write("TextureImporter:\n  convertToNormalMap: 1\n")
+            paths = {"n": nm, "h": hm}.get
+
+            def p(floats, tex="n"):
+                return Props(floats, {}, {"_BumpMap": tex}, None, paths)
+            self.assertEqual(normal(p({"_BumpScale": 0.5}), {"_BumpMap": [2, 2, 0, 0]}),
+                             {"tex": nm, "scale": 0.5, "st": [2, 2, 0, 0]})
+            self.assertEqual(normal(p({}), {})["scale"], 1.0)
+            self.assertIsNone(normal(p({"_BumpScale": 0}), {}))
+            self.assertIsNone(normal(p({"_BumpMapUV": 1}), {}))
+            self.assertIsNone(normal(p({}, "h"), {}))  # made from a greyscale image
+            self.assertIsNone(normal(p({}, None), {}))
+            toon = toon_params({}, {}, {"_BumpMap": "n"}, None, paths, {})
+            self.assertIn(nm, texture_paths(toon))
+            self.assertEqual(replace_textures(toon, lambda path: 7)["normal"]["tex"], 7)
 
 
 if __name__ == "__main__":

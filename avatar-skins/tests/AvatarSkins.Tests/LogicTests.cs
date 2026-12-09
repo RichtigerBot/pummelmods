@@ -280,6 +280,18 @@ namespace AvatarSkins.Tests
         }
 
         [Xunit.Fact]
+        public void Reads_normal_map()
+        {
+            var js = Newtonsoft.Json.Linq.JObject.Parse(@"{""extras"":{""avatarSkinsToon"":{""normal"":{""tex"":3,""scale"":0.5,""st"":[2,2,0.5,0]}}}}");
+            var n = ToonData.FromExtras(js).Normal;
+            Xunit.Assert.Equal(3, n.Tex);
+            Xunit.Assert.Equal(0.5f, n.Scale);
+            Xunit.Assert.Equal(new[] { 2f, 2f, 0.5f, 0f }, n.St);
+            var missing = Newtonsoft.Json.Linq.JObject.Parse(@"{""extras"":{""avatarSkinsToon"":{""normal"":{""tex"":-1,""scale"":1}}}}");
+            Xunit.Assert.Null(ToonData.FromExtras(missing).Normal);
+        }
+
+        [Xunit.Fact]
         public void Null_textures_become_minus_one()
         {
             var js = Newtonsoft.Json.Linq.JObject.Parse(@"{""extras"":{""avatarSkinsToon"":{""matcap"":[{""tex"":null,""mask"":null}]}}}");

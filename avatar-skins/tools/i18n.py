@@ -94,6 +94,7 @@ DE = {
     "Avatars in {name} …": "Avatare in {name} …",
     "  · uploaded": "  · hochgeladen",
     "No avatar (VRCAvatarDescriptor) found.": "Kein Avatar (VRCAvatarDescriptor) gefunden.",
+    "The project is empty (no scenes or prefabs in Assets).": "Das Projekt ist leer (keine Szenen oder Prefabs in Assets).",
     "{n} avatar(s). ": "{n} Avatar(e). ",
     "Selected automatically.": "Wird direkt gewählt.",
     "Please choose.": "Bitte wählen.",
@@ -117,6 +118,25 @@ DE = {
     "\n\nAlso placed in:\n{path}": "\n\nAuch abgelegt in:\n{path}",
     "Converting {name} (takes a few minutes) …": "Wandle {name} um (dauert ein paar Minuten) …",
     "Language (after restart):": "Sprache (nach Neustart):",
+    # 3D preview
+    "Image": "Bild",
+    "3D (browser, live)": "3D (Browser, live)",
+    "Open in browser": "Im Browser öffnen",
+    "3D preview in the browser:\n{url}\n\nToggles here apply immediately.":
+        "3D-Vorschau im Browser:\n{url}\n\nUmschalter hier wirken sofort.",
+    "Preparing the 3D model …": "Bereite das 3D-Modell vor …",
+    "Preparing the 3D model …\n(Blender, about 10–30 s, only the first time)":
+        "Bereite das 3D-Modell vor …\n(Blender, etwa 10–30 s, nur beim ersten Mal)",
+    "The 3D model could not be created (details in the converter window).":
+        "Das 3D-Modell konnte nicht erstellt werden (Details im Konverter-Fenster).",
+    "Avatar Skins – 3D preview": "Avatar Skins – 3D-Vorschau",
+    "Drag: rotate · Wheel: zoom · Right drag: move": "Ziehen: drehen · Mausrad: zoomen · Rechts ziehen: verschieben",
+    "Reset view": "Ansicht zurücksetzen",
+    "Loading model …": "Lade Modell …",
+    "Choose an avatar in the converter.": "Wähle im Konverter einen Avatar.",
+    "No connection to the converter.\nIs the converter window still open?":
+        "Keine Verbindung zum Konverter.\nIst das Konverter-Fenster noch offen?",
+    "Model could not be loaded": "Modell konnte nicht geladen werden",
     # console and errors
     "The converter needs the Python package PyYAML.\nInstall it now (pip, only for you)?":
         "Der Konverter braucht das Python-Paket PyYAML.\nJetzt installieren (pip, nur für dich)?",

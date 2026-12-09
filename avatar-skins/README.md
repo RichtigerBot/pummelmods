@@ -1,5 +1,7 @@
 # Avatar Skins for Pummel Party
 
+🇩🇪 [Deutsche Anleitung (einfach erklärt)](README.de.md)
+
 **Play Pummel Party as your own avatar.** A BepInEx 5 mod that replaces the default figure with your own **VRM avatar**, shared with your friends over Steam. Visual only, it changes nothing about the game.
 
 ![Two players with their own avatars on the win screen](docs/screenshots/win-screen.jpg)
@@ -18,7 +20,7 @@
 ### Highlights
 - 🎭 **Your avatar everywhere:** lobby, board, minigames, ragdoll and result screens. It follows the figure's animations and is scaled to fit automatically.
 - 🔗 **Shared over Steam:** friends with the mod see your avatar without copying files around. The host approves new avatars with one key press.
-- ✨ **Toon shader:** rim lights, matcaps, emission, glitter and outlines, taken over from Poiyomi materials.
+- ✨ **Toon shader:** rim lights, matcaps, emission, glitter, outlines, normal maps and transparency, taken over from Poiyomi materials. Decals are baked into the textures.
 - 🛠️ **Converter:** pick your VRChat Unity project and avatar in a window, switch toggles (horns, jacket …), see a preview and get a ready-to-use VRM. Runs on Windows, macOS and Linux.
 - 🌍 **English and German:** in-game texts and converter follow your system language.
 
@@ -63,11 +65,11 @@ All fields are optional; missing ones come from the local config. The values app
 Configs from versions up to 0.4.9 used German key names; they are migrated automatically on first start (`src/AvatarSkins/Logic/ConfigCompat.cs`). Old German fields in the per-avatar JSON files are still read.
 
 ## Toon shader
-Poiyomi is not available in the game. `unity/AvatarSkinsShaders` contains a custom toon shader (flat lighting, 2 rim lights, 4 matcaps, 2 emissions, glitter, outline). Build it with Unity **2021.3** (same version as the game, module "Windows Build Support (Mono)"):
+Poiyomi is not available in the game. `unity/AvatarSkinsShaders` contains a custom toon shader (flat lighting, 2 rim lights, 4 matcaps, 2 emissions, glitter, outline, normal map, cutout and alpha blending). Build it with Unity **2021.3** (same version as the game, module "Windows Build Support (Mono)"):
 
     tools/build_shaders.sh          # UNITY_EXE=… if not in the Unity Hub default path
 
-Result: `out/avatarskins.shaders`; `-t:InstallPlugin` copies it next to the DLL. Without the bundle the mod uses the game figure's shader. The converter writes the effect values from the Poiyomi materials into the VRM (`extras.avatarSkinsToon`).
+Result: `out/avatarskins.shaders`; `-t:InstallPlugin` copies it next to the DLL. Without the bundle the mod uses the game figure's shader. The converter writes the effect values from the Poiyomi materials into the VRM (`extras.avatarSkinsToon`) and sets the glTF `alphaMode` from Poiyomi's rendering preset (Cutout → `MASK`, Fade/Transparent/TransClipping → `BLEND`). Normal maps use tangents from screen-space derivatives, so meshes need no tangents.
 
 On Arch-based Linux with Unity Hub as Flatpak, the script also needs libssl 1.1 in `~/.local/lib/unity-ssl11` and replaces `Editor/Data/bee_backend` with a wrapper without `--stdin-canary` (see the comments in the script).
 
@@ -83,9 +85,10 @@ Straight from the Unity project folder, no manual work. Platform independent (Py
 - Projects come from VRChat Creator Companion/ALCOM (`settings.json`, `vcc.liteDb`), Unity Hub (`projects-v1.json`), folders you add, and on Linux/macOS also from mounted Windows drives (Windows paths are mapped). Only projects with the avatar SDK are listed (`tools/projects.py`).
 - In the window: toggles from the expressions menu (checkboxes, a choice for multiple values, radial as slider; optionally all parameters) and parts to hide (materials). The choice is remembered per avatar (`converter.json` in the user config folder). "Also put it into the mod's avatar folder" finds Pummel Party via the Steam libraries and respects `[Avatars] Folder`.
 - Preview: after choosing an avatar, Blender renders a front view (Workbench with textures, about 10–20 s, cached per settings). It is also saved as `<Name>.png` next to the VRM.
+- Live 3D preview ("3D (browser, live)" above the preview): Blender exports a preview model once per avatar (all parts, shape keys, original textures; `blender_export.py … viewer`, cached). `tools/viewer.py` serves it on `127.0.0.1` with a random token, the page (`tools/viewer/`, three.js 0.187 bundled, MIT) shows it in the browser. Every toggle or hidden part is re-evaluated in Python (`avatar_spec.SpecBuilder`, milliseconds) and applied by the page: hidden parts, discarded UV tiles, hue shift, colour, blendshapes. Toggles are only set in the window; the colours are approximate (no Poiyomi/toon shader).
 - Blender is searched for (Windows: Program Files/Steam; macOS: /Applications; Linux: PATH, Snap, Steam, Flatpak). `--blender` / `BLENDER_EXE` takes precedence; a `blender.exe` on Linux runs via Wine.
 - Needs Python 3.9+ with PyYAML (the converter offers to install it) and tkinter for the window. Language: `--lang en|de` or the selector in the window.
-- It finds the avatar itself (uploaded scene instance before prefabs, nested prefabs and unpacked avatars supported), reads FBX, prefab overrides, materials, FX controller and expression parameters, removes hidden parts, bakes the hue shift, takes over Poiyomi values for the toon shader and writes a VRM with humanoid mapping.
+- It finds the avatar itself (uploaded scene instance before prefabs, nested prefabs and unpacked avatars supported), reads FBX, prefab overrides, materials, FX controller and expression parameters, removes hidden parts, bakes the hue shift, Poiyomi decals (up to 4 per material, UV0) and the alpha map into the textures, takes over Poiyomi values for the toon shader and writes a VRM with humanoid mapping. Renderer-to-mesh assignment is read from Unity's import cache (`Library/`) when present (`tools/unity_library.py`).
 - Environment: `MAXTEX` (default 1024), `DECIMATE` (1.0), `BLENDER_EXE`.
 - **Avatar files are licensed content**: only convert and share avatars you own and whose licence allows it.
 
