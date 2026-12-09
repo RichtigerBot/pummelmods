@@ -37,7 +37,8 @@ def viewer_state(spec: dict) -> dict:
             "shapesByIndex": {str(k): float(v) for k, v in m.get("blendshapes_by_index", {}).items()},
             "shapesByName": {str(k): float(v) for k, v in m.get("blendshapes_by_name", {}).items()},
         }
-    return {"meshes": meshes, "remove": list(spec.get("remove_meshes", []))}
+    inactive = [mesh for mesh, m in spec.get("meshes", {}).items() if not m.get("active", True)]
+    return {"meshes": meshes, "remove": list(spec.get("remove_meshes", [])) + inactive}
 
 
 class ViewerServer:

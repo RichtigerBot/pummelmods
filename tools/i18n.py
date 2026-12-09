@@ -155,6 +155,8 @@ DE = {
         "Blender nicht gefunden. Bitte Blender 4.x oder neuer installieren (blender.org) "
         "oder den Pfad angeben (--blender bzw. im Fenster).",
     "Preview could not be created (output above)": "Vorschau konnte nicht erzeugt werden (Ausgabe oben)",
+    "Blender printed nothing (wrong program or it did not start).": "Blender hat nichts ausgegeben (falsches Programm oder nicht gestartet).",
+    "Full Blender output: {path}": "Vollständige Blender-Ausgabe: {path}",
     "Blender export failed (output above)": "Blender-Export fehlgeschlagen (Ausgabe oben)",
     "Cancelled": "Abgebrochen",
     "Step failed ({step}, code {code})": "Schritt fehlgeschlagen ({step}, Code {code})",

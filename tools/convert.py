@@ -256,7 +256,7 @@ def preview_key(cfg: dict) -> str:
     import hashlib  # noqa: PLC0415
     keys = ("fbx", "fx", "expressions", "renderers", "hide_materials", "param_overrides", "remove_meshes", "avatar")
     blob = json.dumps({k: cfg.get(k) for k in keys}, sort_keys=True, ensure_ascii=False)
-    return hashlib.sha256(("preview3" + blob).encode("utf-8")).hexdigest()[:24]  # bump when the look changes
+    return hashlib.sha256(("preview4" + blob).encode("utf-8")).hexdigest()[:24]  # bump when the look changes
 
 
 def preview_path(cfg: dict) -> str:
@@ -280,7 +280,7 @@ def viewer_key(cfg: dict) -> str:
     import hashlib  # noqa: PLC0415
     keys = ("fbx", "renderers", "avatar", "project")
     blob = json.dumps({k: cfg.get(k) for k in keys}, sort_keys=True, ensure_ascii=False)
-    return hashlib.sha256(("viewer3" + blob).encode("utf-8")).hexdigest()[:24]
+    return hashlib.sha256(("viewer4" + blob).encode("utf-8")).hexdigest()[:24]
 
 
 def viewer_model_path(cfg: dict) -> str:
@@ -332,12 +332,10 @@ def convert(cfg: dict | str, out: str | None, maxtex=1024, decimate=1.0, blender
                 log(line[:200])
         if not out:
             if not (preview and os.path.isfile(preview)):
-                for line in out_lines[-30:]:
-                    log(line)
+                report_blender_failure(out_lines, args, log)
             return None
         if not os.path.isfile(glb) or os.path.getsize(glb) == 0:
-            for line in out_lines[-30:]:
-                log(line)
+            report_blender_failure(out_lines, args, log)
             raise SystemExit(T("Blender export failed (output above)"))
         if viewer:
             from vrm_patch import patch_alpha_file  # noqa: PLC0415
@@ -358,6 +356,24 @@ def convert(cfg: dict | str, out: str | None, maxtex=1024, decimate=1.0, blender
         return out
     finally:
         shutil.rmtree(work, ignore_errors=True)
+
+
+def blender_log_path() -> str:
+    return os.path.join(cache_dir(), "blender-error.log")
+
+
+def report_blender_failure(lines: list[str], args: list[str], log) -> str:
+    """Last lines of a failed Blender run into the log window, the whole output into a file to send along."""
+    path = blender_log_path()
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(" ".join(args) + "\n\n" + "\n".join(lines) + "\n")
+    if not lines:
+        log(T("Blender printed nothing (wrong program or it did not start)."))
+    for line in lines[-30:]:
+        log(line)
+    log(T("Full Blender output: {path}", path=path))
+    return path
 
 
 def run(args, log, cancel=None, env=None, check=True) -> list[str]:

@@ -466,7 +466,8 @@ def main():
 
     arm = next(o for o in bpy.data.objects if o.type == "ARMATURE")
     for o in list(bpy.data.objects):
-        if o.type == "MESH" and o.name not in spec["meshes"]:
+        inactive = o.type == "MESH" and not viewer and not spec["meshes"].get(o.name, {}).get("active", True)
+        if o.type == "MESH" and (o.name not in spec["meshes"] or inactive):
             log("removing", o.name)
             bpy.data.objects.remove(o, do_unlink=True)
         elif o.type not in ("MESH", "ARMATURE"):

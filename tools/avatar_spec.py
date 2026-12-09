@@ -8,6 +8,7 @@ from __future__ import annotations
 import functools
 import json
 import os
+import re
 import sys
 
 from toon_params import IDENTITY_ST, Props, alpha, decals, toon_params
@@ -31,7 +32,18 @@ def pick(floats: dict[str, float], base: str, suffix: str | None) -> float:
     return floats.get(base, 0.0)
 
 
-def suffix_of(floats: dict[str, float]) -> str | None:
+def name_suffix(material_name: str | None) -> str | None:
+    """Poiyomi's default suffix for renamed (animated) properties: the material name without special characters
+    ("Hair 2" -> _DecalBlendAlpha_Hair2)."""
+    return re.sub(r"[^A-Za-z0-9]", "", material_name or "") or None
+
+
+def suffix_of(floats: dict[str, float], material_name: str | None = None) -> str | None:
+    """Suffix of the renamed Poiyomi properties. Copied materials keep the renamed values of their originals
+    (Hair, Hair1, Hair2 …): the suffix from the material's own name wins when the material has it."""
+    own = name_suffix(material_name)
+    if own and any(k.endswith("_" + own) for k in floats):
+        return own
     for k in floats:
         if k.startswith("_UDIMDiscardRow") or k.startswith("_MainHueShift_") or k.startswith("_DissolveAlpha_"):
             parts = k.split("_")
@@ -43,20 +55,34 @@ def suffix_of(floats: dict[str, float]) -> str | None:
     return None
 
 
-def animated_suffix(floats: dict[str, float], renderer_anim: dict[str, float]) -> str | None:
-    """Suffix of the renamed Poiyomi properties the FX controller animates on this material (…_Hair1), if any."""
-    for prop in renderer_anim:
-        if prop in floats:
-            sfx = suffix_of({prop: 0.0})
-            if sfx:
-                return sfx
+def animated_suffix(floats: dict[str, float], renderer_anim: dict[str, float], material_name: str | None = None) -> str | None:
+    """Suffix of the renamed Poiyomi properties the FX controller animates on this material (…_Hair1), if any.
+    Several materials on one renderer each carry the others' renamed values: the material's own name decides."""
+    own = name_suffix(material_name)
+    found = [prop for prop in renderer_anim if prop in floats]
+    if own and any(prop.endswith("_" + own) for prop in found):
+        return own
+    for prop in found:
+        sfx = suffix_of({prop: 0.0})
+        if sfx:
+            return sfx
     return None
+
+
+def mesh_active(anim: dict, mesh: str) -> bool:
+    """False if the FX state switches the renderer's object off (m_IsActive) or disables the renderer (m_Enabled).
+    Animation paths are relative to the avatar root; the mesh object is matched by its name."""
+    for (path, attr), v in anim.items():
+        if attr in ("m_IsActive", "m_Enabled") and v < 0.5 and (path == mesh or path.endswith("/" + mesh)):
+            return False
+    return True
 
 
 def slot_entry(mat_path: str, mat: Material, renderer_anim: dict[str, float], idx: GuidIndex) -> dict:
     floats = material_values(mat, renderer_anim)
-    anim_sfx = animated_suffix(floats, renderer_anim)
-    sfx = anim_sfx or suffix_of(floats)
+    name = mat.name or os.path.basename(mat_path)[:-4]
+    anim_sfx = animated_suffix(floats, renderer_anim, name)
+    sfx = anim_sfx or suffix_of(floats, name)
     hue = 0.0
     if pick(floats, "_MainHueShiftToggle", sfx) >= 0.5:
         hue = pick(floats, "_MainHueShift", sfx) % 1.0
@@ -151,7 +177,7 @@ class SpecBuilder:
                 if removed:
                     slots[fbx_mat]["hidden"] = True
             meshes[mesh] = {"slots": slots, "blendshapes_by_index": rcfg.get("blendshapes_by_index", {}),
-                            "blendshapes_by_name": shapes_by_name}
+                            "blendshapes_by_name": shapes_by_name, "active": mesh_active(anim, mesh)}
         return {"name": cfg["name"], "fbx": cfg["fbx"], "params": params, "meshes": meshes,
                 "remove_meshes": cfg.get("remove_meshes", []), "scale": cfg.get("scale", 1.0),
                 # for materials kept from the FBX: find their textures by file name, like Unity does
