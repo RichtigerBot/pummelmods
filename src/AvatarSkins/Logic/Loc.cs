@@ -118,6 +118,16 @@ namespace AvatarSkins
             ["Ctrl"] = "Strg",
             ["Shift"] = "Umschalt",
 
+            // ServerSource
+            ["off (no [Sync] SourceUrl)"] = "aus (kein [Sync] SourceUrl)",
+            ["off (no [Sync] SourceToken)"] = "aus (kein [Sync] SourceToken)",
+            ["token rejected, check [Sync] SourceToken"] = "Token abgelehnt, [Sync] SourceToken prüfen",
+            ["on, last error: {0}"] = "an, letzter Fehler: {0}",
+            ["on"] = "an",
+            ["Server: {0}"] = "Server: {0}",
+            ["uploaded to the server"] = "auf dem Server",
+            ["Loading avatar from the server … {0} %"] = "Lade Avatar vom Server … {0} %",
+
             // SyncRules.Status
             ["shares no avatar"] = "teilt keinen Avatar",
             ["rejected"] = "abgelehnt",

@@ -589,3 +589,69 @@ namespace AvatarSkins.Tests
         }
     }
 }
+
+public class ServerSourceTests
+{
+    private const string Sha = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+    [Fact]
+    public void Url_and_switch()
+    {
+        Assert.Equal("https://avatars.example.org/x", ServerSource.NormalizeUrl(" https://avatars.example.org/x/ "));
+        Assert.Null(ServerSource.NormalizeUrl("ftp://host"));
+        Assert.Null(ServerSource.NormalizeUrl("avatars.example.org"));
+        Assert.Null(ServerSource.NormalizeUrl(""));
+        var s = new ServerSource("https://a.example/", "tok");
+        Assert.True(s.Enabled);
+        Assert.Equal("https://a.example/v1/avatars/" + Sha, s.AvatarUrl(Sha));
+        Assert.Equal("Bearer tok", s.AuthHeader);
+        Assert.False(new ServerSource("https://a.example", " ").Enabled);
+        Assert.False(new ServerSource("", "tok").Enabled);
+        Assert.Equal("off (no [Sync] SourceUrl)", new ServerSource("", "tok").State());
+    }
+
+    [Fact]
+    public void Download_falls_back_and_retries()
+    {
+        var s = new ServerSource("https://a.example", "tok");
+        Assert.True(s.ShouldTry(Sha, 0));
+        Assert.False(s.ShouldTry("nope", 0));
+        Assert.Equal(ServerSource.Outcome.Missing, s.DownloadResult(Sha, 404, 10));
+        Assert.False(s.ShouldTry(Sha, 20));                                   // P2P meanwhile
+        Assert.True(s.ShouldTry(Sha, 10 + ServerSource.MissingRetry));
+        Assert.Equal(ServerSource.Outcome.RetryLater, s.DownloadResult(Sha, 0, 100, "timeout"));
+        Assert.Equal("on, last error: no connection (timeout)", s.State());
+        Assert.False(s.ShouldTry(Sha, 150));
+        Assert.Equal(ServerSource.Outcome.Done, s.DownloadResult(Sha, 200, 300));
+        Assert.Equal("on", s.State());
+        Assert.Equal(ServerSource.Outcome.Done, ServerSource.Classify(206));
+    }
+
+    [Fact]
+    public void Wrong_token_turns_server_off()
+    {
+        var s = new ServerSource("https://a.example", "tok");
+        Assert.Equal(ServerSource.Outcome.WrongToken, s.DownloadResult(Sha, 401, 0));
+        Assert.False(s.Enabled);
+        Assert.False(s.ShouldTry(Sha, 1000));
+        Assert.False(s.ShouldUpload(Sha, 1000));
+        Assert.Equal("token rejected, check [Sync] SourceToken", s.State());
+    }
+
+    [Fact]
+    public void Upload_once_with_pause_after_errors()
+    {
+        var s = new ServerSource("https://a.example", "tok");
+        Assert.True(s.ShouldUpload(Sha, 0));
+        Assert.Equal(ServerSource.Outcome.RetryLater, s.UploadResult(Sha, 507, 0));
+        Assert.False(s.ShouldUpload(Sha, 100));
+        Assert.True(s.ShouldUpload(Sha, ServerSource.UploadRetry));
+        Assert.Equal(ServerSource.Outcome.Done, s.UploadResult(Sha, 201, 400));
+        Assert.True(s.IsUploaded(Sha));
+        Assert.False(s.ShouldUpload(Sha, 10000));
+        var t = new ServerSource("https://a.example", "tok");
+        Assert.Equal(ServerSource.Outcome.GiveUp, t.UploadResult(Sha, 422, 0));   // server refuses the file: do not retry
+        Assert.False(t.ShouldUpload(Sha, 10000));
+        Assert.Equal("on, last error: HTTP 422", t.State());
+    }
+}

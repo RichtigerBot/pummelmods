@@ -1,4 +1,5 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -7,6 +8,7 @@ using System.Security.Cryptography;
 using BepInEx.Configuration;
 using Steamworks;
 using UnityEngine;
+using UnityEngine.Networking;
 
 namespace AvatarSkins
 {
@@ -17,6 +19,8 @@ namespace AvatarSkins
     /// - Files in chunks via SteamNetworkingMessages (channel 7), cached under data/avatar-skins/cache/&lt;sha&gt;.vrm.
     /// The game only uses the old P2P interface (SteamNetworking, channels 0/1); the two do not interfere.
     /// After the match starts the game leaves the Steam lobby; mapping and approvals stay known from the lobby.
+    /// Optional: a file server of the group ([Sync] SourceUrl/SourceToken, server/avatar_server.py). Your own avatar is
+    /// uploaded there after you confirm sharing; others load it from there first and fall back to P2P.
     /// </summary>
     internal sealed class AvatarSync : MonoBehaviour
     {
@@ -25,6 +29,7 @@ namespace AvatarSkins
         internal static ConfigEntry<int> MaxMB, MaxTriangles;
         internal static ConfigEntry<string> SharedCfg;
         internal static ConfigEntry<KeyboardShortcut> ApproveKey, RejectKey;
+        internal static ConfigEntry<string> SourceUrlCfg, SourceTokenCfg;
 
         private const int SendReliable = 8, SendAutoRestartBrokenSession = 32; // k_nSteamNetworkingSend_*
         private const int MaxParallelDownloads = 2;
@@ -41,6 +46,28 @@ namespace AvatarSkins
         private readonly Dictionary<string, Download> _downloads = new Dictionary<string, Download>();
         private readonly Dictionary<string, float> _retryAfter = new Dictionary<string, float>();
         private readonly IntPtr[] _inbox = new IntPtr[64];
+
+        // group file server (optional)
+        private sealed class HttpDownload { public long Size; public UnityWebRequest Req; }
+        private readonly Dictionary<string, HttpDownload> _http = new Dictionary<string, HttpDownload>();
+        private ServerSource _server;
+        private string _serverKey;
+        private bool _uploading;
+
+        /// <summary>Recreated when the config changes (then a rejected token is tried again).</summary>
+        private ServerSource Server
+        {
+            get
+            {
+                string key = SourceUrlCfg.Value + "\n" + SourceTokenCfg.Value;
+                if (_server == null || key != _serverKey)
+                {
+                    _server = new ServerSource(SourceUrlCfg.Value, SourceTokenCfg.Value);
+                    _serverKey = key;
+                }
+                return _server;
+            }
+        }
 
         // "arrived" confirmations, status window, hints
         internal static ConfigEntry<KeyboardShortcut> PanelKey;
@@ -127,6 +154,11 @@ namespace AvatarSkins
                 "Host only: Steam IDs (64 bit, comma separated) whose avatars are approved without asking. Limits still apply.");
             PanelKey = B("StatusKey", new KeyboardShortcut(KeyCode.F4),
                 "Status window: players, transfers, approvals and settings of your own avatar.");
+            SourceUrlCfg = B("SourceUrl", "",
+                "Optional file server of your group (e.g. https://avatars.example.org): avatars load from there much faster " +
+                "than over Steam. Empty = Steam only.");
+            SourceTokenCfg = B("SourceToken", "",
+                "Group token for SourceUrl (from whoever runs the server). Keep it within the group.");
         }
 
         private void Start()
@@ -263,6 +295,8 @@ namespace AvatarSkins
                     Log($"settings sent to {_members.Count} players: {(_ownSettings.Length > 0 ? _ownSettings : "(none)")}");
                 }
             }
+            if (OwnShared && !_uploading && Server.ShouldUpload(_ownSha, Time.unscaledTime))
+                StartCoroutine(Upload(Server, _ownSha, _ownPath));
             if (!_inLobby)
                 return;
 
@@ -480,14 +514,22 @@ namespace AvatarSkins
 
         private void StartDownloads()
         {
+            var server = Server;
             foreach (var kv in _members)
             {
-                if (_downloads.Count >= MaxParallelDownloads)
-                    return;
                 var m = kv.Value;
-                if (_downloads.ContainsKey(m.Sha) || (_retryAfter.TryGetValue(m.Sha, out var t) && Time.unscaledTime < t))
+                if (_downloads.ContainsKey(m.Sha) || _http.ContainsKey(m.Sha))
                     continue;
                 if (!SyncRules.ShouldDownload(m.Sha, m.Size, MaxBytes, IsCached(m.Sha), _isHost ? _rejected : null))
+                    continue;
+                // Server first; P2P only while the server does not have it or fails
+                if (server.ShouldTry(m.Sha, Time.unscaledTime))
+                {
+                    if (_http.Count < ServerSource.MaxParallel)
+                        StartCoroutine(HttpGet(server, m.Sha, m.Size, m.Name));
+                    continue;
+                }
+                if (_downloads.Count >= MaxParallelDownloads || (_retryAfter.TryGetValue(m.Sha, out var t) && Time.unscaledTime < t))
                     continue;
                 _downloads[m.Sha] = new Download(m.Sha, m.Size, kv.Key, Time.unscaledTime);
                 Log($"downloading avatar of \"{m.Name}\" ({m.Size / 1024} KB, {SyncProtocol.ChunkCount(m.Size)} chunks)");
@@ -535,6 +577,126 @@ namespace AvatarSkins
             File.Move(tmp, CachePath(d.Sha));
             Log($"avatar {d.Sha.Substring(0, 12)}… downloaded: {Download.Rate(d.Size, Time.unscaledTime - d.Started)}");
             Patches.RefreshAll();
+        }
+
+        // ------------------------------------------------------------------ Group file server
+
+        /// <summary>Loads an avatar from the server into the cache (checked against the checksum).</summary>
+        private IEnumerator HttpGet(ServerSource server, string sha, long size, string name)
+        {
+            Directory.CreateDirectory(CacheDir);
+            string part = CachePath(sha) + ".http";
+            var req = new UnityWebRequest(server.AvatarUrl(sha), "GET") { downloadHandler = new DownloadHandlerFile(part) { removeFileOnAbort = true } };
+            req.SetRequestHeader("Authorization", server.AuthHeader);
+            _http[sha] = new HttpDownload { Size = size, Req = req };
+            float started = Time.unscaledTime, lastProgress = started;
+            ulong last = 0;
+            string abort = null;
+            var op = req.SendWebRequest();
+            while (!op.isDone)
+            {
+                if (req.downloadedBytes != last) { last = req.downloadedBytes; lastProgress = Time.unscaledTime; }
+                if ((long)req.downloadedBytes > MaxBytes) abort = "larger than MaxMB";
+                else if (Time.unscaledTime - lastProgress > 30) abort = "30 s without data";
+                if (abort != null) { req.Abort(); break; }
+                yield return null;
+            }
+            long status = abort != null || req.result == UnityWebRequest.Result.ConnectionError ? 0 : req.responseCode;
+            string error = abort ?? req.error;
+            bool ok = abort == null && req.result == UnityWebRequest.Result.Success;
+            req.Dispose();
+            string got = null;
+            if (ok)
+            {
+                var hashed = new bool[1];
+                System.Threading.ThreadPool.QueueUserWorkItem(_ =>
+                {
+                    try
+                    {
+                        using (var h = SHA256.Create())
+                        using (var f = File.OpenRead(part))
+                            got = SyncProtocol.Hex(h.ComputeHash(f));
+                    }
+                    catch (Exception) { }
+                    System.Threading.Volatile.Write(ref hashed[0], true);
+                });
+                while (!System.Threading.Volatile.Read(ref hashed[0]))
+                    yield return null;
+                if (got != sha) { ok = false; status = 0; error = "wrong checksum"; }
+            }
+            _http.Remove(sha);
+            server.DownloadResult(sha, ok ? 200 : status, Time.unscaledTime, error);
+            if (!ok)
+            {
+                try { if (File.Exists(part)) File.Delete(part); } catch (Exception) { }
+                Log(status == 404 ? $"avatar of \"{name}\" not on the server yet, using Steam meanwhile"
+                                  : $"server download {sha.Substring(0, 12)}… failed ({(status != 0 ? "HTTP " + status + ", " : "")}{error}), using Steam meanwhile");
+                yield break;
+            }
+            try
+            {
+                if (File.Exists(CachePath(sha)))
+                    File.Delete(CachePath(sha));
+                File.Move(part, CachePath(sha));
+            }
+            catch (Exception e) { Log($"cache write failed: {e.Message}"); yield break; }
+            Log($"avatar of \"{name}\" loaded from the server: {Download.Rate(size, Time.unscaledTime - started)}");
+            Patches.RefreshAll();
+        }
+
+        /// <summary>Uploads your own shared avatar once (HEAD first: maybe it is already there).</summary>
+        private IEnumerator Upload(ServerSource server, string sha, string path)
+        {
+            _uploading = true;
+            try
+            {
+                string url = server.AvatarUrl(sha);
+                long status;
+                string error;
+                using (var head = UnityWebRequest.Head(url))
+                {
+                    head.SetRequestHeader("Authorization", server.AuthHeader);
+                    yield return head.SendWebRequest();
+                    status = head.result == UnityWebRequest.Result.ConnectionError ? 0 : head.responseCode;
+                    error = head.error;
+                }
+                if (status != 404)
+                {
+                    var o = server.UploadResult(sha, status, Time.unscaledTime, error);
+                    Log(o == ServerSource.Outcome.Done ? "own avatar is already on the server" : $"server check failed: {server.LastError}");
+                    yield break;
+                }
+                byte[] data;
+                try { data = File.ReadAllBytes(path); }
+                catch (Exception e) { Log($"upload: cannot read {Path.GetFileName(path)}: {e.Message}"); yield break; }
+                float started = Time.unscaledTime;
+                using (var put = new UnityWebRequest(url, "PUT"))
+                {
+                    put.uploadHandler = new UploadHandlerRaw(data) { contentType = "model/gltf-binary" };
+                    put.downloadHandler = new DownloadHandlerBuffer();
+                    put.SetRequestHeader("Authorization", server.AuthHeader);
+                    put.SetRequestHeader("X-Steam-Id", _self.ToString());
+                    yield return put.SendWebRequest();
+                    status = put.result == UnityWebRequest.Result.ConnectionError ? 0 : put.responseCode;
+                    error = put.error;
+                    var o = server.UploadResult(sha, status, Time.unscaledTime, error);
+                    if (o == ServerSource.Outcome.Done)
+                        Log($"own avatar uploaded to the server: {Download.Rate(data.Length, Time.unscaledTime - started)}");
+                    else
+                        Log($"upload failed: {server.LastError} {put.downloadHandler?.text}");
+                }
+            }
+            finally { _uploading = false; }
+        }
+
+        /// <summary>Download progress in percent from Steam or the server, -1 = none.</summary>
+        private int Percent(string sha)
+        {
+            if (_downloads.TryGetValue(sha, out var d))
+                return d.Received * 100 / Math.Max(1, d.Total);
+            if (_http.TryGetValue(sha, out var h))
+                return (int)Math.Min(99, (long)h.Req.downloadedBytes * 100 / Math.Max(1, h.Size));
+            return -1;
         }
 
         // ------------------------------------------------------------------ Network
@@ -786,11 +948,10 @@ namespace AvatarSkins
                              Path.GetFileNameWithoutExtension(_ownPath), Label(ApproveKey.Value));
             else
             {
-                if (_downloads.Count > 0)
-                {
-                    var d = _downloads.Values.First();
-                    text = Loc.F("Loading avatar … {0} %", d.Received * 100 / Math.Max(1, d.Total));
-                }
+                if (_http.Count > 0)
+                    text = Loc.F("Loading avatar from the server … {0} %", Percent(_http.Keys.First()));
+                else if (_downloads.Count > 0)
+                    text = Loc.F("Loading avatar … {0} %", Percent(_downloads.Keys.First()));
             }
             if (text == null)
                 return;
@@ -877,9 +1038,11 @@ namespace AvatarSkins
                     else
                     {
                         var arrived = _members.Where(kv => _peerHas.TryGetValue(kv.Key, out var hs) && hs.Contains(_ownSha)).Select(kv => kv.Value.Name).ToList();
-                        GUILayout.Label(Loc.F("shared; arrived at: {0}", arrived.Count > 0 ? string.Join(", ", arrived) : Loc.T("nobody yet")));
+                        GUILayout.Label(Loc.F("shared; arrived at: {0}", arrived.Count > 0 ? string.Join(", ", arrived) : Loc.T("nobody yet")) +
+                                        (Server.IsUploaded(_ownSha) ? ", " + Loc.T("uploaded to the server") : ""));
                     }
                 }
+                GUILayout.Label(Loc.F("Server: {0}", Server.State()));
 
                 // players
                 GUILayout.Space(6);
@@ -889,7 +1052,7 @@ namespace AvatarSkins
                 foreach (var kv in _members.ToList())
                 {
                     var m = kv.Value;
-                    int pct = _downloads.TryGetValue(m.Sha, out var d) ? d.Received * 100 / Math.Max(1, d.Total) : -1;
+                    int pct = Percent(m.Sha);
                     string st = SyncRules.Status(m.Sha, m.Size, MaxBytes, IsCached(m.Sha), pct, _isHost, _approved, _isHost ? _rejected : null);
                     GUILayout.BeginHorizontal();
                     GUILayout.Label($"{m.Name}  (Mod {m.Version}{(m.Version != MyPluginInfo.PLUGIN_VERSION ? Loc.T(" ≠ yours") : "")})", GUILayout.Width(230));
