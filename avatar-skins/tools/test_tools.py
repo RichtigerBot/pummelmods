@@ -579,6 +579,19 @@ class SampleFixTests(unittest.TestCase):
         import blender_export
         return blender_export
 
+    def test_strip_vertex_colors(self):
+        be = self._blender_export()
+
+        class Attrs(list):
+            def remove(self, a):
+                list.remove(self, a)
+
+        mesh = type("M", (), {})()
+        mesh.color_attributes = Attrs(["Col", "Col.001", "Col.002"])
+        self.assertEqual(be.strip_vertex_colors(mesh), 3)
+        self.assertEqual(len(mesh.color_attributes), 0)
+        self.assertEqual(be.strip_vertex_colors(mesh), 0)
+
     def test_slot_key_keeps_dots(self):
         be = self._blender_export()
         slots = {"Material.003": 1, "Met.001": 1, "Skin": 1, "x" * 70: 1}

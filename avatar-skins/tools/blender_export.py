@@ -59,6 +59,15 @@ def best_texture(name, textures_by_name):
     return textures_by_name.get(os.path.basename((name or "").replace("\\", "/")).lower())
 
 
+def strip_vertex_colors(mesh) -> int:
+    """Remove all colour attributes: the mod does not use them, and FBX imports can carry dozens (Kuroshi: 25 = most of the file)."""
+    attrs = mesh.color_attributes
+    n = len(attrs)
+    while len(attrs):
+        attrs.remove(attrs[0])
+    return n
+
+
 def apply_shapes(obj, mesh_spec):
     keys = obj.data.shape_keys
     if not keys:
@@ -475,6 +484,9 @@ def main():
 
     for o in [o for o in bpy.data.objects if o.type == "MESH"]:
         ms = spec["meshes"][o.name]
+        n_colors = strip_vertex_colors(o.data)
+        if n_colors:
+            log(o.name, "vertex colour layers removed:", n_colors)
         if not viewer:
             apply_shapes(o, ms)
             delete_hidden_faces(o, ms)
