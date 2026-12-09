@@ -1,0 +1,41 @@
+# Posts every published release to the Discord channel #releases.
+# Setup once: Discord channel settings -> Integrations -> Webhooks -> New webhook, copy the URL,
+# then GitHub repo -> Settings -> Secrets and variables -> Actions -> New secret DISCORD_RELEASE_WEBHOOK.
+name: Discord release post
+
+on:
+  release:
+    types: [published]
+
+permissions: {}
+
+jobs:
+  post:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Send to Discord
+        env:
+          WEBHOOK: ${{ secrets.DISCORD_RELEASE_WEBHOOK }}
+          NAME: ${{ github.event.release.name }}
+          TAG: ${{ github.event.release.tag_name }}
+          URL: ${{ github.event.release.html_url }}
+          BODY: ${{ github.event.release.body }}
+          PRERELEASE: ${{ github.event.release.prerelease }}
+          ASSETS: ${{ toJSON(github.event.release.assets) }}
+        run: |
+          if [ -z "$WEBHOOK" ]; then echo "Secret DISCORD_RELEASE_WEBHOOK missing, skipping"; exit 0; fi
+          jq -n --arg name "${NAME:-$TAG}" --arg url "$URL" --arg body "$BODY" --arg pre "$PRERELEASE" \
+                --argjson assets "$ASSETS" '
+            ($assets | map("[\(.name)](\(.browser_download_url))") | join("\n")) as $dl |
+            {
+              username: "Releases",
+              allowed_mentions: {parse: []},
+              embeds: [{
+                title: ((if $pre == "true" then "Pre-release: " else "" end) + $name),
+                url: $url,
+                color: 5793266,
+                description: ($body | if length > 3500 then .[0:3500] + "…" else . end),
+                fields: (if $dl == "" then [] else [{name: "Download", value: ($dl | .[0:1000])}] end)
+              }]
+            }' > payload.json
+          curl -fsS -H "Content-Type: application/json" -d @payload.json "$WEBHOOK"
