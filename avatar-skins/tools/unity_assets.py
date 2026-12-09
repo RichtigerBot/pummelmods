@@ -171,7 +171,11 @@ def discarded_tiles(floats: dict[str, float], suffix: str | None = None) -> list
 
 
 def fully_dissolved(floats: dict[str, float]) -> bool:
-    """Poiyomi dissolve fully dissolved (e.g. _DissolveAlpha_FishnetArm = 1)."""
+    """Poiyomi dissolve fully dissolved (e.g. _DissolveAlpha_FishnetArm = 1). Only if dissolve is switched on
+    (_EnableDissolve, also an animated copy with suffix); materials without the toggle count as switched on."""
+    enables = [v for k, v in floats.items() if re.match(r"^_EnableDissolve(?:_.+)?$", k)]
+    if enables and max(enables) < 0.5:
+        return False
     for k, v in floats.items():
         if re.match(r"^_DissolveAlpha(?:_.+)?$", k) and v >= 0.99:
             return True
@@ -263,8 +267,15 @@ def condition_holds(mode: int, value: float, threshold: float) -> bool:
     return False
 
 
+# VRChat's built-in parameters as seen by the wearer of a loaded avatar standing on the ground (IsLocal: many FX
+# controllers only start their toggles after a local "has loaded" parameter driver)
+VRC_BUILTIN = {"IsLocal": 1.0, "Grounded": 1.0, "Upright": 1.0, "TrackingType": 3.0, "VRMode": 0.0, "AFK": 0.0,
+               "Seated": 0.0, "InStation": 0.0, "MuteSelf": 0.0, "IsOnFriendsList": 0.0}
+
+
 class Controller:
-    """Evaluates an animator controller for fixed parameter values (final state after settling)."""
+    """Evaluates an animator controller for fixed parameter values (final state after settling), including
+    VRChat's built-in parameters and avatar parameter drivers of the states it passes."""
 
     def __init__(self, docs: dict[int, tuple[int, dict]], clip_loader):
         self.docs = docs
@@ -319,11 +330,17 @@ class Controller:
         return None
 
     def layer_state(self, layer: dict, params: dict) -> dict | None:
+        path = self.layer_path(layer, params)
+        return path[-1] if path else None
+
+    def layer_path(self, layer: dict, params: dict) -> list[dict]:
+        """States the layer passes through until it settles (last = final state)."""
         sm = self._obj(layer.get("m_StateMachine"))
         if not sm:
-            return None
+            return []
         any_trs = [self._obj(r) for r in sm.get("m_AnyStateTransitions", []) or []]
         state = self._resolve_state(sm, params)
+        path = [state] if state is not None else []
         for _ in range(16):
             nxt = None
             for tr in any_trs:
@@ -341,7 +358,37 @@ class Controller:
             if nxt is None or nxt is state:
                 break
             state = nxt
-        return state
+            path.append(state)
+        return path
+
+    def drivers(self, state: dict) -> list[dict]:
+        """VRCAvatarParameterDriver entries of a state (MonoBehaviours with 'parameters')."""
+        res = []
+        for ref in state.get("m_StateMachineBehaviours", []) or []:
+            b = self._obj(ref)
+            if isinstance(b, dict) and isinstance(b.get("parameters"), list):
+                res.extend(p for p in b["parameters"] if isinstance(p, dict))
+        return res
+
+    @staticmethod
+    def apply_driver(params: dict, d: dict) -> None:
+        """Set (0), Add (1) and Copy (3, with optional range conversion); Random (2) is skipped (not reproducible)."""
+        name = d.get("name")
+        if not name:
+            return
+        t = int(d.get("type", 0) or 0)
+        v = float(d.get("value", 0) or 0)
+        if t == 0:
+            params[name] = v
+        elif t == 1:
+            params[name] = params.get(name, 0.0) + v
+        elif t == 3 and d.get("source"):
+            x = params.get(d["source"], 0.0)
+            if int(d.get("convertRange", 0) or 0):
+                s0, s1 = float(d.get("sourceMin", 0)), float(d.get("sourceMax", 0))
+                d0, d1 = float(d.get("destMin", 0)), float(d.get("destMax", 0))
+                x = d0 if s1 == s0 else d0 + (x - s0) / (s1 - s0) * (d1 - d0)
+            params[name] = x
 
     def _motion_values(self, motion_ref, params: dict, speed: float, time_param: str | None) -> dict:
         guid = ref_guid(motion_ref)
@@ -382,9 +429,23 @@ class Controller:
             return self._motion_values(children[0].get("m_Motion"), params, speed, None)
         return result
 
-    def evaluate(self, overrides: dict | None = None) -> dict[tuple[str, str], float]:
+    def settle(self, overrides: dict | None = None, rounds: int = 8) -> dict:
+        """Parameter values after the parameter drivers of all passed states have run (until nothing changes)."""
         params = dict(self.defaults)
+        params.update(VRC_BUILTIN)
         params.update(overrides or {})
+        for _ in range(rounds):
+            before = dict(params)
+            for layer in self.layers:
+                for state in self.layer_path(layer, params):
+                    for d in self.drivers(state):
+                        self.apply_driver(params, d)
+            if params == before:
+                break
+        return params
+
+    def evaluate(self, overrides: dict | None = None) -> dict[tuple[str, str], float]:
+        params = self.settle(overrides)
         values: dict[tuple[str, str], float] = {}
         for layer in self.layers:
             state = self.layer_state(layer, params)
@@ -395,11 +456,21 @@ class Controller:
         return values
 
 
+def vrc_clamp(value_type: int, v: float) -> float:
+    """VRChat's ranges for expression parameters: Int (0) 0..255, Float (1) -1..1, Bool (2) 0/1."""
+    if value_type == 0:
+        return float(max(0, min(255, int(v))))
+    if value_type == 1:
+        return max(-1.0, min(1.0, v))
+    return 1.0 if v else 0.0
+
+
 def expression_defaults(docs: dict[int, tuple[int, dict]]) -> dict[str, float]:
     """Default values from VRCExpressionParameters (MonoBehaviour with 'parameters')."""
     for _, doc in docs.values():
         if isinstance(doc, dict) and isinstance(doc.get("parameters"), list):
-            return {p["name"]: float(p.get("defaultValue", 0)) for p in doc["parameters"] if p.get("name")}
+            return {p["name"]: vrc_clamp(int(p.get("valueType", 1) or 0), float(p.get("defaultValue", 0) or 0))
+                    for p in doc["parameters"] if p.get("name")}
     return {}
 
 

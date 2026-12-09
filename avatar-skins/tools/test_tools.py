@@ -850,5 +850,156 @@ class NormalMapTests(unittest.TestCase):
             self.assertEqual(replace_textures(toon, lambda path: 7)["normal"]["tex"], 7)
 
 
+# Av3Creator pattern: toggles wait for HasLoaded, which a parameter driver sets in a state reached only when IsLocal
+LOADED_CONTROLLER = """%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!91 &9100000
+AnimatorController:
+  m_AnimatorParameters:
+  - m_Name: IsLocal
+    m_Type: 4
+    m_DefaultBool: 0
+  - m_Name: HasLoaded
+    m_Type: 4
+    m_DefaultBool: 0
+  - m_Name: Shirt
+    m_Type: 4
+    m_DefaultBool: 0
+  m_AnimatorLayers:
+  - m_Name: HasLoaded
+    m_StateMachine: {fileID: 100}
+  - m_Name: Toggle Shirt
+    m_StateMachine: {fileID: 200}
+--- !u!1107 &100
+AnimatorStateMachine:
+  m_AnyStateTransitions: []
+  m_EntryTransitions: []
+  m_DefaultState: {fileID: 10}
+--- !u!1102 &10
+AnimatorState:
+  m_Name: Buffer
+  m_Speed: 1
+  m_Transitions:
+  - {fileID: 1}
+  m_Motion: {fileID: 0}
+--- !u!1101 &1
+AnimatorStateTransition:
+  m_Conditions:
+  - m_ConditionMode: 1
+    m_ConditionEvent: IsLocal
+    m_EventTreshold: 0
+  m_DstState: {fileID: 11}
+--- !u!1102 &11
+AnimatorState:
+  m_Name: Local
+  m_Speed: 1
+  m_Transitions: []
+  m_StateMachineBehaviours:
+  - {fileID: 500}
+  m_Motion: {fileID: 0}
+--- !u!114 &500
+MonoBehaviour:
+  parameters:
+  - type: 0
+    name: HasLoaded
+    value: 1
+--- !u!1107 &200
+AnimatorStateMachine:
+  m_AnyStateTransitions: []
+  m_EntryTransitions: []
+  m_DefaultState: {fileID: 20}
+--- !u!1102 &20
+AnimatorState:
+  m_Name: Initialize
+  m_Speed: 1
+  m_Transitions:
+  - {fileID: 2}
+  m_Motion: {fileID: 0}
+--- !u!1101 &2
+AnimatorStateTransition:
+  m_Conditions:
+  - m_ConditionMode: 1
+    m_ConditionEvent: Shirt
+    m_EventTreshold: 0
+  - m_ConditionMode: 1
+    m_ConditionEvent: HasLoaded
+    m_EventTreshold: 0
+  m_DstState: {fileID: 21}
+--- !u!1102 &21
+AnimatorState:
+  m_Name: On
+  m_Speed: 1
+  m_Transitions: []
+  m_Motion: {fileID: 7400000, guid: shirtOn, type: 2}
+"""
+
+
+class VrcStateTests(unittest.TestCase):
+    def _ctrl(self):
+        def clip(g):
+            return Clip("on", [Curve("Shirt", "m_IsActive", [(0.0, 1.0)]), Curve("Hat", "m_IsActive", [(0.0, 0.0)])]) \
+                if g == "shirtOn" else None
+        return Controller(parse_unity_yaml(LOADED_CONTROLLER), clip)
+
+    def test_has_loaded_driver_starts_toggles(self):
+        c = self._ctrl()
+        self.assertEqual(c.settle({"Shirt": 1})["HasLoaded"], 1.0)
+        v = c.evaluate({"Shirt": 1})
+        self.assertEqual(v[("Shirt", "m_IsActive")], 1.0)
+        self.assertEqual(c.evaluate({"Shirt": 1, "IsLocal": 0}), {})  # remote view before loading: nothing
+
+    def test_driver_types(self):
+        p = {"a": 1.0, "s": 0.5}
+        Controller.apply_driver(p, {"type": 1, "name": "a", "value": 2})
+        Controller.apply_driver(p, {"type": 3, "name": "c", "source": "s", "convertRange": 1,
+                                    "sourceMin": 0, "sourceMax": 1, "destMin": 0, "destMax": 10})
+        Controller.apply_driver(p, {"type": 2, "name": "r", "valueMin": 0, "valueMax": 1})
+        self.assertEqual(p, {"a": 3.0, "s": 0.5, "c": 5.0})
+
+    def test_mesh_active(self):
+        from avatar_spec import mesh_active
+        anim = {("Hat", "m_IsActive"): 0.0, ("Root/Shoes", "m_Enabled"): 0.0, ("Shirt", "m_IsActive"): 1.0}
+        self.assertFalse(mesh_active(anim, "Hat"))
+        self.assertFalse(mesh_active(anim, "Shoes"))
+        self.assertTrue(mesh_active(anim, "Shirt"))
+        self.assertTrue(mesh_active(anim, "Body"))
+
+    def test_dissolve_needs_toggle(self):
+        self.assertTrue(fully_dissolved({"_DissolveAlpha": 1}))
+        self.assertFalse(fully_dissolved({"_DissolveAlpha": 1, "_EnableDissolve": 0}))
+        self.assertTrue(fully_dissolved({"_DissolveAlpha_Shirt": 1, "_EnableDissolve": 1}))
+
+    def test_suffix_from_material_name(self):
+        from avatar_spec import animated_suffix, name_suffix
+        self.assertEqual(name_suffix("Hair 2"), "Hair2")
+        floats = {"_DecalBlendAlpha_Hair": 0, "_DecalBlendAlpha_Hair2": 0}
+        anim = {"_DecalBlendAlpha_Hair": 1.0, "_DecalBlendAlpha_Hair2": 0.0}  # both materials sit on one renderer
+        self.assertEqual(animated_suffix(floats, anim, "Hair 2"), "Hair2")
+        self.assertEqual(animated_suffix(floats, anim, "Hair"), "Hair")
+        self.assertEqual(suffix_of({"_MainHueShift_Hair": 0, "_MainHueShift_Hair2": 0}, "Hair 2"), "Hair2")
+
+    def test_vrc_clamp(self):
+        from unity_assets import vrc_clamp
+        self.assertEqual(vrc_clamp(1, 10), 1.0)
+        self.assertEqual(vrc_clamp(0, 300), 255.0)
+        self.assertEqual(vrc_clamp(2, 0.4), 1.0)
+
+
+class BlenderLogTests(unittest.TestCase):
+    def test_failure_written_to_file(self):
+        import tempfile
+        from unittest import mock
+        import convert
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(convert, "cache_dir", lambda: d):
+            seen = []
+            path = convert.report_blender_failure(["a", "Error: boom"], ["blender", "-b"], seen.append)
+            self.assertEqual(open(path, encoding="utf-8").read(), "blender -b\n\na\nError: boom\n")
+            self.assertEqual(seen[:2], ["a", "Error: boom"])
+            self.assertIn(path, seen[-1])
+            seen.clear()
+            convert.report_blender_failure([], ["blender"], seen.append)
+            self.assertIn("Blender", seen[0])  # nothing printed: hint instead of an empty log
+
+
 if __name__ == "__main__":
     unittest.main()
