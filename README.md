@@ -1,5 +1,7 @@
 # pummelmods
 
+🇩🇪 Deutsch: [Avatar Skins einfach erklärt](avatar-skins/README.de.md)
+
 Unofficial fan mods for [Pummel Party](https://store.steampowered.com/app/880940/Pummel_Party/) (BepInEx 5).
 
 [![Avatar Skins: two players with their own avatars on the win screen](avatar-skins/docs/screenshots/win-screen.jpg)](avatar-skins/)
