@@ -1,6 +1,6 @@
 # Avatar Skins for Pummel Party
 
-🇩🇪 [Deutsche Anleitung (einfach erklärt)](README.de.md)
+🇩🇪 [Deutsche Anleitung (einfach erklärt)](README.de.md) · 💬 [Discord for questions and sharing](https://discord.gg/wgSkWYPK6c)
 
 **Play Pummel Party as your own avatar.** A BepInEx 5 mod that replaces the default figure with your own **VRM avatar**, shared with your friends over Steam. Visual only, it changes nothing about the game.
 
