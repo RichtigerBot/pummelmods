@@ -256,7 +256,7 @@ def preview_key(cfg: dict) -> str:
     import hashlib  # noqa: PLC0415
     keys = ("fbx", "fx", "expressions", "renderers", "hide_materials", "param_overrides", "remove_meshes", "avatar")
     blob = json.dumps({k: cfg.get(k) for k in keys}, sort_keys=True, ensure_ascii=False)
-    return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:24]
+    return hashlib.sha256(("preview3" + blob).encode("utf-8")).hexdigest()[:24]  # bump when the look changes
 
 
 def preview_path(cfg: dict) -> str:
@@ -275,10 +275,34 @@ def make_preview(cfg: dict, blender: str | None = None, log=print, cancel=None) 
     return png
 
 
+def viewer_key(cfg: dict) -> str:
+    """Key for the 3D preview model: only what is fixed in the project; toggles and hidden parts are applied live."""
+    import hashlib  # noqa: PLC0415
+    keys = ("fbx", "renderers", "avatar", "project")
+    blob = json.dumps({k: cfg.get(k) for k in keys}, sort_keys=True, ensure_ascii=False)
+    return hashlib.sha256(("viewer3" + blob).encode("utf-8")).hexdigest()[:24]
+
+
+def viewer_model_path(cfg: dict) -> str:
+    return os.path.join(cache_dir(), "viewer", viewer_key(cfg) + ".glb")
+
+
+def make_viewer_model(cfg: dict, blender: str | None = None, log=print, cancel=None) -> str:
+    """Model for the live 3D preview (GLB with all parts and shape keys); from the cache if already exported."""
+    glb = viewer_model_path(cfg)
+    if os.path.isfile(glb) and os.path.getsize(glb) > 0:
+        return glb
+    os.makedirs(os.path.dirname(glb), exist_ok=True)
+    tmp = glb[:-4] + ".part.glb"  # the glTF exporter insists on .glb
+    convert(dict(cfg, param_overrides={}, hide_materials=[]), tmp, 1024, 1.0, blender, (), log, cancel, viewer=True)
+    os.replace(tmp, glb)
+    return glb
+
+
 def convert(cfg: dict | str, out: str | None, maxtex=1024, decimate=1.0, blender: str | None = None, install_dirs=(),
-            log=print, cancel=None, preview: str | None = None) -> str | None:
+            log=print, cancel=None, preview: str | None = None, viewer=False) -> str | None:
     """cfg: avatar config (dict) or path to an old hand-written config. Returns the path of the VRM.
-    out=None: only render the preview image, no VRM."""
+    out=None: only render the preview image, no VRM. viewer=True: write the 3D preview model (GLB) to out."""
     cmd = blender_command(blender)
     os.makedirs(cache_dir(), exist_ok=True)
     work = tempfile.mkdtemp(prefix="convert-", dir=cache_dir())
@@ -297,11 +321,11 @@ def convert(cfg: dict | str, out: str | None, maxtex=1024, decimate=1.0, blender
         run([sys.executable, os.path.join(HERE, "avatar_spec.py"), cfg_path, spec_path], log, cancel)
         script = os.path.join(work, "blender_export.py")
         shutil.copy(os.path.join(HERE, "blender_export.py"), script)
-        glb = os.path.join(work, "avatar.glb") if out else "-"
+        glb = (out if viewer else os.path.join(work, "avatar.glb")) if out else "-"
         log("Blender: " + " ".join(cmd))
         args = cmd + ["-b", "--factory-startup", "--python", blender_path_arg(cmd, script), "--",
                       blender_path_arg(cmd, spec_path), blender_path_arg(cmd, glb) if out else "-", str(int(maxtex)), str(float(decimate)),
-                      blender_path_arg(cmd, preview) if preview else "-"]
+                      blender_path_arg(cmd, preview) if preview else "-"] + (["viewer"] if viewer else [])
         out_lines = run(args, None, cancel, env=blender_env(cmd), check=False)
         for line in out_lines:
             if line.startswith("[export]") and "bones:" not in line and (out or "preview" in line):
@@ -315,6 +339,10 @@ def convert(cfg: dict | str, out: str | None, maxtex=1024, decimate=1.0, blender
             for line in out_lines[-30:]:
                 log(line)
             raise SystemExit(T("Blender export failed (output above)"))
+        if viewer:
+            from vrm_patch import patch_alpha_file  # noqa: PLC0415
+            patch_alpha_file(out, spec_path)
+            return out
         fbx = cfg_d["fbx"] if "project" in cfg_d else os.path.join(cfg_d["assets"], cfg_d["fbx"])
         out = os.path.abspath(out)
         os.makedirs(os.path.dirname(out), exist_ok=True)

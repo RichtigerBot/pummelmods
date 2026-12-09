@@ -21,6 +21,10 @@ In the window
   3. Settings: name, scale, toggles from your expressions menu (e.g. horns, jacket) and parts to hide.
      The choice is baked into the file and remembered per avatar.
      "Update preview" shows the result with the chosen settings.
+     Live 3D preview: above the preview choose "3D (browser, live)". Your web browser opens with the
+     avatar; rotate it with the mouse. Every toggle and hidden part changes it right away. The first
+     time per avatar Blender prepares the model (about 10-30 s). The colours are only approximate,
+     the game uses its own toon shader.
   4. "Convert". With "Also put it into the mod's avatar folder" ticked, the file goes straight into
      Pummel Party (BepInEx\data\avatar-skins). Takes a few minutes.
 

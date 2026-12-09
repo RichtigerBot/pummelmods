@@ -9,8 +9,16 @@ Shader "AvatarSkins/Toon"
         _Color ("Color", Color) = (1,1,1,1)
         _Cutoff ("Alpha Cutoff (0 = off)", Range(0,1)) = 0
         [Enum(UnityEngine.Rendering.CullMode)] _Cull ("Cull", Float) = 2
+        [Enum(UnityEngine.Rendering.BlendMode)] _SrcBlend ("Src Blend", Float) = 1
+        [Enum(UnityEngine.Rendering.BlendMode)] _DstBlend ("Dst Blend", Float) = 0
+        [Enum(Off,0,On,1)] _ZWrite ("ZWrite", Float) = 1
         _LightCap ("Light Cap", Float) = 1
         _MinLight ("Min Light", Float) = 0.1
+
+        // Normal map (tangent space, OpenGL convention); _BumpScale 0 = off. Tangents come from screen-space derivatives.
+        _BumpMap ("Normal Map", 2D) = "bump" {}
+        _BumpScale ("Normal Strength", Float) = 0
+        _BumpST ("Normal Tiling/Offset", Vector) = (1,1,0,0)
 
         // Rim: Params = (width, sharpness, brightness, exponent), Params2 = (base colour, strength, on, light)
         _Rim0Color ("Rim 0 Color", Color) = (1,1,1,1)
@@ -149,6 +157,8 @@ Shader "AvatarSkins/Toon"
             Name "FORWARD"
             Tags { "LightMode"="ForwardBase" }
             Cull [_Cull]
+            Blend [_SrcBlend] [_DstBlend]
+            ZWrite [_ZWrite]
             CGPROGRAM
             #pragma vertex vert
             #pragma fragment frag
@@ -268,12 +278,33 @@ Shader "AvatarSkins/Toon"
                 return gc * spark * mask * _GlitterParams.z * light;
             }
 
+            UNITY_DECLARE_TEX2D_NOSAMPLER(_BumpMap);
+            float _BumpScale;
+            float4 _BumpST;
+
+            // Normal map without mesh tangents: cotangent frame from screen-space derivatives (Schueler 2013).
+            float3 PerturbNormal(float3 n, float3 p, float2 uv)
+            {
+                float3 dp1 = ddx(p), dp2 = ddy(p);
+                float2 duv1 = ddx(uv), duv2 = ddy(uv);
+                float3 dp2perp = cross(dp2, n), dp1perp = cross(n, dp1);
+                float3 t = dp2perp * duv1.x + dp1perp * duv2.x;
+                float3 b = dp2perp * duv1.y + dp1perp * duv2.y;
+                float len = max(dot(t, t), dot(b, b));
+                if (len < 1e-20) return n;
+                float inv = rsqrt(len);
+                float3 tn = UNITY_SAMPLE_TEX2D_SAMPLER(_BumpMap, _MainTex, uv).rgb * 2 - 1;
+                tn.xy *= _BumpScale;
+                return normalize(tn.x * t * inv + tn.y * b * inv + max(tn.z, 1e-3) * n);
+            }
+
             fixed4 frag(v2f i) : SV_Target
             {
                 fixed4 tex = UNITY_SAMPLE_TEX2D(_MainTex, i.uv) * _Color;
                 if (_Cutoff > 0) clip(tex.a - _Cutoff);
                 float3 base = Lin(tex.rgb);
                 float3 n = normalize(i.wnorm);
+                if (_BumpScale != 0) n = PerturbNormal(n, i.wpos, i.uv * _BumpST.xy + _BumpST.zw);
                 float3 v = normalize(_WorldSpaceCameraPos - i.wpos);
                 float ndv = abs(dot(n, v));
                 float3 vn = normalize(mul((float3x3)UNITY_MATRIX_V, n));
@@ -301,7 +332,7 @@ Shader "AvatarSkins/Toon"
                                  SAMPLE(_Em1Map, i.uv + _Em1Pan.xy * t).rgb, SAMPLE(_Em1Mask, i.uv + _Em1Pan.zw * t).r);
                 emis += Glitter(base, light, i.uv, n, v);
 
-                fixed4 o = fixed4(Gam(col + emis), 1);
+                fixed4 o = fixed4(Gam(col + emis), tex.a);
                 UNITY_APPLY_FOG(i.fogCoord, o);
                 return o;
             }
@@ -312,7 +343,7 @@ Shader "AvatarSkins/Toon"
         {
             Name "FORWARD_DELTA"
             Tags { "LightMode"="ForwardAdd" }
-            Blend One One
+            Blend [_SrcBlend] One
             ZWrite Off
             Cull [_Cull]
             CGPROGRAM
@@ -348,7 +379,7 @@ Shader "AvatarSkins/Toon"
                 fixed4 tex = UNITY_SAMPLE_TEX2D(_MainTex, i.uv) * _Color;
                 if (_Cutoff > 0) clip(tex.a - _Cutoff);
                 UNITY_LIGHT_ATTENUATION(atten, i, i.wpos);
-                fixed4 o = fixed4(tex.rgb * min(_LightColor0.rgb * atten * Exposure(), _LightCap) * 0.5, 0);
+                fixed4 o = fixed4(tex.rgb * min(_LightColor0.rgb * atten * Exposure(), _LightCap) * 0.5, tex.a);
                 UNITY_APPLY_FOG_COLOR(i.fogCoord, o, fixed4(0, 0, 0, 0));
                 return o;
             }

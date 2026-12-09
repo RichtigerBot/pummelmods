@@ -15,5 +15,9 @@ Libraries shipped with BepInEx:
   Mono.Cecil     – MIT       – https://github.com/jbevain/cecil
   UnityDoorstop  – LGPL-2.1  – https://github.com/NeighTools/UnityDoorstop
 
+three.js (3D preview in the converter, Converter/tools/viewer/vendor)
+  https://github.com/mrdoob/three.js
+  Licence: MIT. Licence text: Converter/tools/viewer/vendor/LICENSE-three.js.txt
+
 Pummel Party is a game by Rebuilt Games. This package contains no files of the game and is not
 affiliated with or endorsed by Rebuilt Games.

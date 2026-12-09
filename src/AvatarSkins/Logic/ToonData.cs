@@ -47,11 +47,20 @@ namespace AvatarSkins
             public int Mask = -1;
         }
 
+        public sealed class NormalData
+        {
+            public int Tex = -1;
+            public float Scale = 1;
+            /// <summary>Tiling and offset (x, y, offset x, offset y) like Unity's _BumpMap_ST.</summary>
+            public float[] St = { 1, 1, 0, 0 };
+        }
+
         public readonly List<Rim> Rims = new List<Rim>();
         public readonly List<Matcap> Matcaps = new List<Matcap>();
         public readonly List<Emission> Emissions = new List<Emission>();
         public GlitterData Glitter;
         public OutlineData Outline;
+        public NormalData Normal;
 
         /// <summary>All image indices used as matcap (for clamp wrap mode).</summary>
         public IEnumerable<int> MatcapImages()
@@ -109,6 +118,12 @@ namespace AvatarSkins
                     Frequency = F(g["frequency"], 300), Size = F(g["size"], 0.3f), Brightness = F(g["brightness"], 1),
                     SurfaceColor = F(g["surfaceColor"], 0), Bias = F(g["bias"], 0.8f), Jitter = F(g["jitter"], 1),
                     Angle = F(g["angle"], 90), MinMaxSize = g["minMaxSize"] is JArray ? Vec(g["minMaxSize"], 2) : new[] { 0.1f, 0.5f },
+                };
+            if (t["normal"] is JObject n && I(n["tex"]) >= 0)
+                res.Normal = new NormalData
+                {
+                    Tex = I(n["tex"]), Scale = F(n["scale"], 1),
+                    St = n["st"] is JArray ? Vec(n["st"], 4) : new float[] { 1, 1, 0, 0 },
                 };
             if (t["outline"] is JObject o)
                 res.Outline = new OutlineData { Width = F(o["width"], 0), Color = Col(o["color"], new float[] { 0, 0, 0, 1 }), Mask = I(o["mask"]) };

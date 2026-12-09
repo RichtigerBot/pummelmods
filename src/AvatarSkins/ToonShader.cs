@@ -67,6 +67,18 @@ namespace AvatarSkins
             m.SetColor("_Color", C(md.Color));
             m.SetFloat("_Cutoff", md.AlphaMode == "MASK" ? md.AlphaCutoff : 0f);
             m.SetFloat("_Cull", md.DoubleSided ? 0f : 2f);
+            if (md.AlphaMode == "BLEND")
+            {
+                // semi-transparent (Poiyomi Fade/Transparent/TransClipping): alpha blending, drawn after opaque geometry
+                m.SetFloat("_SrcBlend", (float)UnityEngine.Rendering.BlendMode.SrcAlpha);
+                m.SetFloat("_DstBlend", (float)UnityEngine.Rendering.BlendMode.OneMinusSrcAlpha);
+                m.SetFloat("_ZWrite", 0f);
+                m.SetOverrideTag("RenderType", "Transparent");
+                m.renderQueue = 3000;
+                m.SetShaderPassEnabled("Always", false); // outline would draw an opaque hull around it
+            }
+            else if (md.AlphaMode == "MASK")
+                m.renderQueue = 2450;
             var t = md.Toon;
             if (t == null)
                 return m;
@@ -110,6 +122,13 @@ namespace AvatarSkins
                 m.SetVector("_GlitterParams", new Vector4(g.Frequency, g.Size, g.Brightness * Plugin.GlitterFactor, g.SurfaceColor));
                 m.SetVector("_GlitterParams2", new Vector4(g.Angle, g.Jitter, Plugin.GlitterFactor > 0 ? 1 : 0, 0));
                 m.SetVector("_GlitterSize", new Vector4(g.MinMaxSize[0], g.MinMaxSize[1], 0, 0));
+            }
+            if (t.Normal != null && Tex(textures, t.Normal.Tex) != null)
+            {
+                // the game renders in gamma space: the texture is sampled unchanged, as a normal map needs
+                SetTex(m, "_BumpMap", textures, t.Normal.Tex);
+                m.SetFloat("_BumpScale", t.Normal.Scale);
+                m.SetVector("_BumpST", new Vector4(t.Normal.St[0], t.Normal.St[1], t.Normal.St[2], t.Normal.St[3]));
             }
             if (t.Outline != null && Plugin.OutlineFactor > 0)
             {

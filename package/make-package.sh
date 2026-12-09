@@ -33,7 +33,8 @@ crlf() { sed 's/\r$//; s/$/\r/' "$1" > "$2"; }
 K="$OUT/$NAME/Converter"
 mkdir -p "$K/tools"
 for f in convert.py converter_gui.py projects.py project_config.py avatar_spec.py blender_export.py fbx_reader.py \
-         toon_params.py unity_assets.py vrm_patch.py i18n.py; do cp "$ROOT/tools/$f" "$K/tools/"; done
+         toon_params.py unity_assets.py unity_library.py vrm_patch.py i18n.py viewer.py; do cp "$ROOT/tools/$f" "$K/tools/"; done
+cp -r "$ROOT/tools/viewer" "$K/tools/viewer"  # 3D preview page with three.js (MIT)
 crlf "$TPL/converter/Start-Converter.bat" "$K/Start-Converter.bat"
 crlf "$TPL/converter/CONVERTER.txt" "$K/CONVERTER.txt"
 crlf "$TPL/converter/KONVERTER.txt" "$K/KONVERTER.txt"
