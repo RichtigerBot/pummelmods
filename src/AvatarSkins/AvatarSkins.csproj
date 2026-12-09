@@ -4,7 +4,7 @@
     <TargetFramework>net472</TargetFramework>
     <AssemblyName>AvatarSkins</AssemblyName>
     <RootNamespace>AvatarSkins</RootNamespace>
-    <Version>0.7.1</Version>
+    <Version>0.7.2</Version>
     <BepInExPluginGuid>avatarskins.pummelparty</BepInExPluginGuid>
     <BepInExPluginName>Avatar Skins (Pummel Party)</BepInExPluginName>
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
