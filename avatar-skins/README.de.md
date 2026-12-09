@@ -1,5 +1,7 @@
 # Avatar Skins – Kurzanleitung
 
+💬 Fragen und Austausch: **[Discord-Server](https://discord.gg/wgSkWYPK6c)**
+
 **Du brauchst:** Pummel Party auf Steam. Sonst nichts.
 
 1. **Herunterladen:** Die neueste Datei `AvatarSkins-PummelParty-….zip` von
