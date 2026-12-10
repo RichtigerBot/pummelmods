@@ -45,6 +45,22 @@ Download the ZIP from the releases and follow `INSTRUCTIONS.txt` inside (German:
 - Setting changes only count in the lobby by default; during a match the state from the match start stays. The host can allow changes during the match (`[Sync] AllowChangesInMatch = true` or the switch in the F4 window); otherwise the sliders are locked during the match.
 - At match start a hint appears if your avatar is not visible to everyone (not confirmed, not received, not approved, players without the mod).
 
+### Faster downloads with a group server (optional)
+Steam P2P manages roughly 0.25 MB/s, so a 20 MB avatar takes over a minute. If someone in the group runs the small file server in `server/`, avatars load from there in seconds:
+
+- Everyone sets `[Sync] SourceUrl` (e.g. `https://avatars.example.org`) and `[Sync] SourceToken` (the group token) in the config.
+- After you confirm sharing (F6), the mod uploads your avatar once. The others load it from the server and fall back to Steam while the server does not have it yet or is unreachable.
+- Files are addressed by their SHA-256 and checked after download, so the host's approval keeps applying to exactly that file. The server only stores files; approvals stay in the game.
+- The F4 window shows the server state (`on`, last error, token rejected).
+
+Running the server (Docker, Python standard library only):
+
+    cd server
+    cp env.example .env            # set AVS_TOKEN (openssl rand -hex 24), limits if needed
+    docker compose up -d --build   # listens on 127.0.0.1:8091
+
+Behind Nginx Proxy Manager: also `-f docker-compose.npm.yml` (set `NPM_NETWORK` in `.env`), proxy host to `avatar-skins-store` port 8080 with SSL, and in the *Advanced* tab `client_max_body_size 50m;` (uploads are up to 40 MB). Limits: `AVS_MAX_MB` (40), `AVS_MAX_TOTAL_GB` (5), `AVS_MAX_TRIANGLES` (300000), `AVS_UPLOADS_PER_DAY` (20 per Steam ID), avatars nobody downloaded for `AVS_KEEP_DAYS` (90) are deleted. Tests: `python3 -m unittest server/test_server.py`.
+
 ### Settings per avatar
 A file with the same name next to the VRM, e.g. `Split.json`:
 
@@ -60,7 +76,7 @@ All fields are optional; missing ones come from the local config. The values app
 | Section | Keys |
 |---|---|
 | `[Avatars]` | `Enabled`, `Language` (auto/en/de), `Folder`, `OwnAvatar`, `Assignment` (e.g. `PlayerOne=Split.vrm; PlayerTwo=Other.vrm`), `Scale`, `FitTo` (head/hips), `HideHat`, `HideCape`, `Shader` (auto/toon/game/Standard), `Glitter`, `Outline`, `Brightness` (0.65), `Shading` (0.35), `ToggleKey` (F8), `CycleKey` (F7) |
-| `[Sync]` | `Enabled`, `MaxMB` (40), `MaxTriangles` (300000), `Shared`, `ApproveKey` (F6), `RejectKey` (Ctrl+F6), `AllowChangesInMatch`, `PreviewBeforeApproval`, `TrustedSteamIDs`, `StatusKey` (F4) |
+| `[Sync]` | `Enabled`, `MaxMB` (40), `MaxTriangles` (300000), `Shared`, `ApproveKey` (F6), `RejectKey` (Ctrl+F6), `AllowChangesInMatch`, `PreviewBeforeApproval`, `TrustedSteamIDs`, `StatusKey` (F4), `SourceUrl`, `SourceToken` |
 
 Configs from versions up to 0.4.9 used German key names; they are migrated automatically on first start (`src/AvatarSkins/Logic/ConfigCompat.cs`). Old German fields in the per-avatar JSON files are still read.
 
@@ -94,7 +110,7 @@ Straight from the Unity project folder, no manual work. Platform independent (Py
 
 ## Development
 - Requirements: .NET SDK, a Pummel Party installation (game DLLs are referenced from `$(GameDir)`, override with `-p:GameDir=...`).
-- Build: `dotnet build` · Test: `dotnet test` and `python3 -m unittest discover tools`
+- Build: `dotnet build` · Test: `dotnet test`, `python3 -m unittest discover tools` and `python3 -m unittest server/test_server.py`
 - Test with a real file: `AVATAR_TEST_FILE=out/Split.vrm dotnet test`
 - Install into the game: `dotnet build src/AvatarSkins -t:InstallPlugin`
 - Package: `package/make-package.sh` → `dist/AvatarSkins-PummelParty-<version>.zip`

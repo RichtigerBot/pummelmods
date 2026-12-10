@@ -1,0 +1,25 @@
+# Avatar Skins: file store so avatars download quickly instead of over Steam P2P.
+# Local:       cd server && docker compose up -d --build
+# Home server: also docker-compose.npm.yml (Nginx Proxy Manager network), see README.
+# Values come from server/.env (template: env.example).
+name: avatar-skins
+
+services:
+  store:
+    build: .
+    image: avatar-skins-store:latest
+    restart: unless-stopped
+    environment:
+      AVS_TOKEN: ${AVS_TOKEN:?AVS_TOKEN in server/.env setzen (mindestens 16 Zeichen)}
+      AVS_MAX_MB: ${AVS_MAX_MB:-40}
+      AVS_MAX_TOTAL_GB: ${AVS_MAX_TOTAL_GB:-5}
+      AVS_MAX_TRIANGLES: ${AVS_MAX_TRIANGLES:-300000}
+      AVS_UPLOADS_PER_DAY: ${AVS_UPLOADS_PER_DAY:-20}
+      AVS_KEEP_DAYS: ${AVS_KEEP_DAYS:-90}
+    ports:
+      - "${AVS_BIND:-127.0.0.1}:${AVS_PORT:-8091}:8080"
+    volumes:
+      - avatar-data:/data
+
+volumes:
+  avatar-data:

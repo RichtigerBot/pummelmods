@@ -14,6 +14,10 @@
 
 Die Avatare der anderen siehst du dann automatisch. Ist ein neuer Avatar dabei, bestätigt ihn der Host mit **F6**.
 
+**Schneller laden (optional):** Betreibt jemand aus der Gruppe den Avatar-Server, trag in
+`BepInEx/config/avatarskins.pummelparty.cfg` unter `[Sync]` die Adresse bei `SourceUrl` und das Gruppen-Token bei
+`SourceToken` ein. Dann kommen die Avatare in Sekunden statt Minuten.
+
 ---
 
 ## Eigenen Avatar umwandeln: Konverter installieren und öffnen

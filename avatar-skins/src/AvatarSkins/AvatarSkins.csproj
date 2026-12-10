@@ -4,7 +4,7 @@
     <TargetFramework>net472</TargetFramework>
     <AssemblyName>AvatarSkins</AssemblyName>
     <RootNamespace>AvatarSkins</RootNamespace>
-    <Version>0.7.2</Version>
+    <Version>0.7.3</Version>
     <BepInExPluginGuid>avatarskins.pummelparty</BepInExPluginGuid>
     <BepInExPluginName>Avatar Skins (Pummel Party)</BepInExPluginName>
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
@@ -31,6 +31,7 @@
     <Reference Include="UnityEngine.ClothModule"><HintPath>$(GameManaged)/UnityEngine.ClothModule.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="Newtonsoft.Json"><HintPath>$(GameManaged)/Newtonsoft.Json.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="com.rlabrecque.steamworks.net"><HintPath>$(GameManaged)/com.rlabrecque.steamworks.net.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="UnityEngine.UnityWebRequestModule"><HintPath>$(GameManaged)/UnityEngine.UnityWebRequestModule.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="UnityEngine.UI"><HintPath>$(GameManaged)/UnityEngine.UI.dll</HintPath><Private>false</Private></Reference>
   </ItemGroup>
 

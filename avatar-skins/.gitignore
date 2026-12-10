@@ -12,3 +12,7 @@ __pycache__/
 # local planning and personal configs
 CLAUDE.md
 tools/avatars/
+
+# server secrets
+.env
+*.env
