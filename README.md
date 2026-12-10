@@ -1,5 +1,11 @@
 # pummelmods
 
+
+## Discord
+
+Join the discord server for help and questions. :3
+[slices.target](https://discord.com/invite/wgSkWYPK6c)
+
 🇩🇪 Deutsch: [Avatar Skins einfach erklärt](avatar-skins/README.de.md)
 
 Unofficial fan mods for [Pummel Party](https://store.steampowered.com/app/880940/Pummel_Party/) (BepInEx 5).
