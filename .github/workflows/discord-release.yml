@@ -6,24 +6,41 @@ name: Discord release post
 on:
   release:
     types: [published]
+  workflow_dispatch:  # post an existing release again, e.g. for a test
+    inputs:
+      tag:
+        description: "Release tag (empty = latest release)"
+        required: false
 
-permissions: {}
+permissions:
+  contents: read
 
 jobs:
   post:
     runs-on: ubuntu-latest
     steps:
+      - name: Read release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_RELEASE: ${{ toJSON(github.event.release) }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          if [ "${{ github.event_name }}" = "release" ]; then
+            printf '%s' "$EVENT_RELEASE" > release.json
+          elif [ -n "$INPUT_TAG" ]; then
+            gh api "repos/${{ github.repository }}/releases/tags/$INPUT_TAG" > release.json
+          else
+            gh api "repos/${{ github.repository }}/releases/latest" > release.json
+          fi
+          jq -r '.tag_name' release.json
       - name: Send to Discord
         env:
           WEBHOOK: ${{ secrets.DISCORD_RELEASE_WEBHOOK }}
-          NAME: ${{ github.event.release.name }}
-          TAG: ${{ github.event.release.tag_name }}
-          URL: ${{ github.event.release.html_url }}
-          BODY: ${{ github.event.release.body }}
-          PRERELEASE: ${{ github.event.release.prerelease }}
-          ASSETS: ${{ toJSON(github.event.release.assets) }}
         run: |
           if [ -z "$WEBHOOK" ]; then echo "Secret DISCORD_RELEASE_WEBHOOK missing, skipping"; exit 0; fi
+          NAME=$(jq -r '.name // ""' release.json); TAG=$(jq -r .tag_name release.json)
+          URL=$(jq -r .html_url release.json); BODY=$(jq -r '.body // ""' release.json)
+          PRERELEASE=$(jq -r .prerelease release.json); ASSETS=$(jq -c '.assets // []' release.json)
           jq -n --arg name "${NAME:-$TAG}" --arg url "$URL" --arg body "$BODY" --arg pre "$PRERELEASE" \
                 --argjson assets "$ASSETS" '
             ($assets | map("[\(.name)](\(.browser_download_url))") | join("\n")) as $dl |
