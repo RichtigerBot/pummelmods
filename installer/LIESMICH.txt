@@ -1,0 +1,26 @@
+Pummel Party Mods - alle Mods in einem Paket
+============================================
+
+Installieren / Aktualisieren
+  Windows: Doppelklick auf PummelMods-Installieren.bat
+  Linux:   ./pummelmods-installieren.sh im Terminal starten
+
+Der Installer findet das Spiel, fragt, welche Mods du willst, und kopiert sie samt BepInEx ins Spiel.
+Deine Einstellungen (BepInEx/config) und Avatare bleiben erhalten. Nochmal starten = aktualisieren.
+Pummel Party muss dabei geschlossen sein.
+
+Die Mods
+  1. Mod-Menue      Ein Menue fuer alle Mods: F4 (Controller: Select/Back halten).
+  2. Host-Tools     Enthaelt "Freedom to roam": freie Kamera auf dem Brett, auch wenn ein anderer dran ist.
+                    Dafuer braucht JEDER Mitspieler die Mod. Dazu Werkzeuge fuer den Host:
+                    Minigame beenden (F3, frueher eigene Mod "Minigame Skip"), Spielstand speichern.
+  3. Avatar Skins   Spieler erscheinen als eigene VRM-Avatare (nur Optik). Mit Konverter fuer VRChat-Avatare.
+                    Nur dafuer fragt der Installer nach einem Einladungscode (optional).
+
+Linux (Steam mit Proton): in Steam bei Pummel Party > Eigenschaften > Startoptionen eintragen:
+  WINEDLLOVERRIDES="winhttp=n,b" %command%
+
+Entfernen: Avatar Skins hat einen eigenen Deinstaller (AvatarSkins-Deinstallieren.bat im Avatar-Skins-Ordner).
+Die anderen Mods: den Ordner BepInEx\plugins\<Mod> im Spielordner loeschen.
+
+Inoffizielle Fan-Mods, nicht von Rebuilt Games. Keine Spieldateien, keine Avatar-Modelle enthalten.
