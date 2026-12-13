@@ -66,6 +66,12 @@ public class GlbTests
             ["buffers"] = new JArray { new JObject { ["byteLength"] = b.Length } },
             ["extensions"] = ext,
         };
+        return Pack(js, b);
+    }
+
+    /// <summary>JSON and binary buffer as a glb file.</summary>
+    internal static byte[] Pack(JObject js, byte[] b)
+    {
         byte[] jb = Encoding.UTF8.GetBytes(js.ToString(Newtonsoft.Json.Formatting.None));
         int jpad = (4 - jb.Length % 4) % 4;
         int bpad = (4 - b.Length % 4) % 4;
@@ -85,6 +91,30 @@ public class GlbTests
         var a = new JObject { ["bufferView"] = view, ["componentType"] = ct, ["count"] = count, ["type"] = type };
         if (normalized) a["normalized"] = true;
         return a;
+    }
+
+    [Fact]
+    public void Reads_sparse_accessors()
+    {
+        // Blender writes morph targets sparse: no bufferView (all 0), then 2 changed vertices (index 1 and 3)
+        var bin = new MemoryStream();
+        var w = new BinaryWriter(bin);
+        w.Write((ushort)1); w.Write((ushort)3);                       // 0: indices
+        foreach (float f in new float[] { 1, 2, 3, 4, 5, 6 }) w.Write(f); // 4: values
+        var js = new JObject
+        {
+            ["asset"] = new JObject { ["version"] = "2.0" },
+            ["bufferViews"] = new JArray { V(0, 4), V(4, 24) },
+            ["accessors"] = new JArray { new JObject {
+                ["componentType"] = 5126, ["count"] = 4, ["type"] = "VEC3",
+                ["sparse"] = new JObject {
+                    ["count"] = 2,
+                    ["indices"] = new JObject { ["bufferView"] = 0, ["componentType"] = 5123 },
+                    ["values"] = new JObject { ["bufferView"] = 1 } } } },
+            ["buffers"] = new JArray { new JObject { ["byteLength"] = 28 } },
+        };
+        var g = Glb.Parse(Pack(js, bin.ToArray()));
+        Assert.Equal(new float[] { 0, 0, 0, 1, 2, 3, 0, 0, 0, 4, 5, 6 }, g.ReadFloats(0));
     }
 
     [Fact]
@@ -277,6 +307,35 @@ namespace AvatarSkins.Tests
             Xunit.Assert.Equal(0.4f, t.Glitter.MinMaxSize[1]);
             Xunit.Assert.Equal(0.25f, t.Outline.Width);
             Xunit.Assert.Equal(7, t.Outline.Mask);
+        }
+
+        [Xunit.Fact]
+        public void Rim_blend_mode_goes_into_shader_slot()
+        {
+            var t = ToonData.FromExtras(Newtonsoft.Json.Linq.JObject.Parse(@"{""extras"":{""avatarSkinsToon"":{""rim"":[{""mode"":2},{}]}}}"));
+            Xunit.Assert.Equal(2, t.Rims[0].Mode);
+            Xunit.Assert.Equal(3f, t.Rims[0].ShaderOn);   // multiply
+            Xunit.Assert.Equal(0, t.Rims[1].Mode);        // old files without mode: add as before
+            Xunit.Assert.Equal(1f, t.Rims[1].ShaderOn);
+            var clamped = ToonData.FromExtras(Newtonsoft.Json.Linq.JObject.Parse(@"{""extras"":{""avatarSkinsToon"":{""rim"":[{""mode"":9},{""mode"":-3}]}}}"));
+            Xunit.Assert.Equal(4, clamped.Rims[0].Mode);
+            Xunit.Assert.Equal(0, clamped.Rims[1].Mode);
+        }
+
+        [Xunit.Fact]
+        public void Reads_lighting()
+        {
+            var js = Newtonsoft.Json.Linq.JObject.Parse(@"{""extras"":{""avatarSkinsToon"":{""lighting"":{""kind"":""toon"",""strength"":1.5,""border"":0.55,""blur"":0,""color"":[0.7,0.7,0.8,1]}}}}");
+            var l = ToonData.FromExtras(js).Lighting;
+            Xunit.Assert.Equal(1, l.Kind);
+            Xunit.Assert.Equal(1f, l.Strength);        // clamped
+            Xunit.Assert.Equal(0.0001f, l.Blur);       // never 0 (division in the shader)
+            Xunit.Assert.Equal(0.8f, l.Color[2]);
+            var ramp = Newtonsoft.Json.Linq.JObject.Parse(@"{""extras"":{""avatarSkinsToon"":{""lighting"":{""kind"":""ramp"",""tex"":4,""offset"":-0.2}}}}");
+            Xunit.Assert.Equal(4, ToonData.FromExtras(ramp).Lighting.Tex);
+            var noTex = Newtonsoft.Json.Linq.JObject.Parse(@"{""extras"":{""avatarSkinsToon"":{""lighting"":{""kind"":""ramp"",""tex"":-1}}}}");
+            Xunit.Assert.Null(ToonData.FromExtras(noTex).Lighting);   // flat instead
+            Xunit.Assert.Null(ToonData.FromExtras(Newtonsoft.Json.Linq.JObject.Parse(@"{""extras"":{""avatarSkinsToon"":{}}}")).Lighting);
         }
 
         [Xunit.Fact]
@@ -653,5 +712,216 @@ public class ServerSourceTests
         Assert.Equal(ServerSource.Outcome.GiveUp, t.UploadResult(Sha, 422, 0));   // server refuses the file: do not retry
         Assert.False(t.ShouldUpload(Sha, 10000));
         Assert.Equal("on, last error: HTTP 422", t.State());
+    }
+}
+
+public class GlbTriangleTests
+{
+    [Fact]
+    public void Counts_triangles_from_json_only()
+    {
+        byte[] data = GlbTests.MakeGlb();
+        var json = Glb.ReadJson(new MemoryStream(data));
+        Assert.Equal(1, Glb.TriangleCount(json));
+        Assert.Equal(Glb.TriangleCount(Glb.Parse(data).Json), Glb.TriangleCount(json));
+        var j = JObject.Parse(@"{""accessors"":[{""count"":30},{""count"":12}],""meshes"":[{""primitives"":[
+            {""attributes"":{""POSITION"":0},""indices"":1},{""attributes"":{""POSITION"":0}},{""attributes"":{""POSITION"":0},""mode"":1}]}]}");
+        Assert.Equal(4 + 10, Glb.TriangleCount(j));   // indexed, unindexed; lines ignored
+        Assert.Throws<InvalidDataException>(() => Glb.ReadJson(new MemoryStream(new byte[] { 1, 2, 3 })));
+    }
+}
+
+public class DownloadMissingTests
+{
+    [Fact]
+    public void Short_missing_answers_keep_the_download()
+    {
+        var d = new Download(new string('a', 64), SyncProtocol.ChunkSize * 3L, 1, 0);
+        Assert.False(d.OwnerMissing(1));                       // first "not offered": keep going
+        Assert.False(d.OwnerMissing(1 + Download.MissingGrace - 1));
+        var chunk = new byte[SyncProtocol.ChunkSize];
+        Assert.True(d.Accept(0, chunk, 0, chunk.Length, 25));  // chunks arrive again
+        Assert.False(d.OwnerMissing(26));                      // timer starts over
+        Assert.True(d.OwnerMissing(26 + Download.MissingGrace));
+        Assert.Equal(1, d.Received);
+    }
+}
+
+public class InviteCodeTests
+{
+    [Fact]
+    public void Roundtrip_and_tolerant_input()
+    {
+        string code = InviteCode.Encode("https://avatars.example.org/", "tok+en/with=chars");
+        Assert.StartsWith("AVS1-", code);
+        Assert.DoesNotContain("=", code);
+        Assert.True(InviteCode.TryDecode("  \"" + code.Substring(0, 10) + "\n" + code.Substring(10) + "\" ", out var url, out var token));
+        Assert.Equal("https://avatars.example.org", url);
+        Assert.Equal("tok+en/with=chars", token);
+    }
+
+    [Fact]
+    public void Rejects_invalid_codes()
+    {
+        Assert.Null(InviteCode.Encode("ftp://x", "t"));
+        Assert.Null(InviteCode.Encode("https://x", " "));
+        Assert.False(InviteCode.TryDecode(null, out _, out _));
+        Assert.False(InviteCode.TryDecode("hello", out _, out _));
+        Assert.False(InviteCode.TryDecode("AVS1-!!!", out _, out _));
+        string noToken = "AVS1-" + Convert.ToBase64String(Encoding.UTF8.GetBytes("https://x\n")).TrimEnd('=');
+        Assert.False(InviteCode.TryDecode(noToken, out _, out _));
+        string badUrl = "AVS1-" + Convert.ToBase64String(Encoding.UTF8.GetBytes("file:///etc\ntok")).TrimEnd('=');
+        Assert.False(InviteCode.TryDecode(badUrl, out _, out _));
+    }
+}
+
+public class SyncRulesShareTests
+{
+    [Fact]
+    public void Always_share_and_friend_approval()
+    {
+        var confirmed = new HashSet<string> { "a" };
+        Assert.True(SyncRules.OwnConfirmed("b", true, confirmed));
+        Assert.True(SyncRules.OwnConfirmed("a", false, confirmed));
+        Assert.False(SyncRules.OwnConfirmed("b", false, confirmed));
+        Assert.False(SyncRules.OwnConfirmed(null, true, confirmed));
+        Assert.Equal("Steam friend", SyncRules.AutoApproveReason(false, false, true));
+        Assert.Equal("trusted Steam ID", SyncRules.AutoApproveReason(false, true, true));
+        Assert.Null(SyncRules.AutoApproveReason(false, false, false));
+    }
+}
+
+public class UpdateInfoTests
+{
+    private static string Rel(string tag, string ver, string digest = null, bool pre = false, bool draft = false, string asset = null)
+        => $@"{{""tag_name"":""{tag}"",""prerelease"":{(pre ? "true" : "false")},""draft"":{(draft ? "true" : "false")},""html_url"":""https://github.com/x"",
+              ""assets"":[{{""name"":""{asset ?? "AvatarSkins-PummelParty-" + ver + ".zip"}"",""size"":1234,
+              ""digest"":""{digest ?? "sha256:" + new string('a', 64)}"",""browser_download_url"":""https://github.com/x/{ver}.zip""}}]}}";
+
+    [Fact]
+    public void Picks_highest_stable_release_with_digest()
+    {
+        string json = "[" + string.Join(",",
+            Rel("avatar-skins-v0.7.3", "0.7.3"),
+            Rel("avatar-skins-v0.10.0", "0.10.0", pre: true),
+            Rel("avatar-skins-v0.9.0", "0.9.0", digest: "md5:abc"),
+            Rel("avatar-skins-v0.8.1", "0.8.1", draft: true),
+            Rel("host-tools-v9.0.0", "9.0.0"),
+            Rel("avatar-skins-v0.8.0", "0.8.0"),
+            Rel("avatar-skins-v0.8.2", "0.8.2", asset: "Other.zip")) + "]";
+        var r = UpdateInfo.Latest(json);
+        Assert.Equal("0.8.0", r.Version);
+        Assert.Equal(new string('a', 64), r.Sha256);
+        Assert.Equal("https://github.com/x/0.8.0.zip", r.ZipUrl);
+        Assert.Null(UpdateInfo.Latest("not json"));
+        Assert.Null(UpdateInfo.Latest("[]"));
+    }
+
+    [Fact]
+    public void Version_compare_and_offer()
+    {
+        Assert.True(UpdateInfo.Compare("0.10.0", "0.9.9") > 0);
+        Assert.Equal(0, UpdateInfo.Compare("0.8", "0.8.0"));
+        Assert.True(UpdateInfo.Compare("0.7.3", "x") > 0);
+        Assert.Null(UpdateInfo.ParseVersion("0.8.0-beta"));
+        var r = new UpdateInfo.Release { Version = "0.8.0" };
+        Assert.True(UpdateInfo.ShouldOffer(r, "0.7.3", ""));
+        Assert.False(UpdateInfo.ShouldOffer(r, "0.8.0", ""));
+        Assert.False(UpdateInfo.ShouldOffer(r, "0.7.3", "0.8.0"));
+        Assert.False(UpdateInfo.ShouldOffer(null, "0.7.3", ""));
+    }
+
+    [Fact]
+    public void Only_plugin_and_patcher_files_are_updated()
+    {
+        const string root = "AvatarSkins-PummelParty-0.8.0/Into-the-game-folder/";
+        Assert.Equal("plugins/AvatarSkins/AvatarSkins.dll", UpdateInfo.TargetFor(root + "BepInEx/plugins/AvatarSkins/AvatarSkins.dll"));
+        Assert.Equal("patchers/AvatarSkins/AvatarSkins.Updater.dll", UpdateInfo.TargetFor(root + "BepInEx/patchers/AvatarSkins/AvatarSkins.Updater.dll"));
+        Assert.Null(UpdateInfo.TargetFor(root + "BepInEx/core/BepInEx.dll"));
+        Assert.Null(UpdateInfo.TargetFor(root + "BepInEx/plugins/Other/x.dll"));
+        Assert.Null(UpdateInfo.TargetFor(root + "BepInEx/plugins/AvatarSkins/../../core/BepInEx.dll"));
+        Assert.Null(UpdateInfo.TargetFor(root + "BepInEx/plugins/AvatarSkins/"));
+        Assert.Null(UpdateInfo.TargetFor(root + "BepInEx/data/avatar-skins/PUT-VRM-FILES-HERE.txt"));
+        Assert.Null(UpdateInfo.TargetFor("AvatarSkins-PummelParty-0.8.0/Converter/BepInEx/plugins/AvatarSkins/x.dll"));
+    }
+
+    [Fact]
+    public void Apply_moves_only_complete_staging()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "avs-upd-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            string stage = Path.Combine(root, UpdateApply.StagingDir);
+            var log = new List<string>();
+            Directory.CreateDirectory(Path.Combine(stage, "plugins", "AvatarSkins"));
+            File.WriteAllText(Path.Combine(stage, "plugins", "AvatarSkins", "AvatarSkins.dll"), "new");
+            Assert.Null(UpdateApply.Apply(root, null, log.Add));           // no ready.txt: incomplete, removed
+            Assert.False(Directory.Exists(stage));
+
+            Directory.CreateDirectory(Path.Combine(root, "plugins", "AvatarSkins"));
+            File.WriteAllText(Path.Combine(root, "plugins", "AvatarSkins", "AvatarSkins.dll"), "old");
+            Directory.CreateDirectory(Path.Combine(stage, "plugins", "AvatarSkins"));
+            Directory.CreateDirectory(Path.Combine(stage, "patchers", "AvatarSkins"));
+            File.WriteAllText(Path.Combine(stage, "plugins", "AvatarSkins", "AvatarSkins.dll"), "new");
+            File.WriteAllText(Path.Combine(stage, "patchers", "AvatarSkins", "AvatarSkins.Updater.dll"), "new patcher");
+            File.WriteAllText(Path.Combine(stage, UpdateApply.ReadyFile), "0.8.0\n");
+            string self = Path.Combine(root, "patchers", "AvatarSkins", "AvatarSkins.Updater.dll");
+            Assert.Equal("0.8.0", UpdateApply.Apply(root, self, log.Add));
+            Assert.Equal("new", File.ReadAllText(Path.Combine(root, "plugins", "AvatarSkins", "AvatarSkins.dll")));
+            Assert.False(File.Exists(self));                               // running patcher is skipped
+            Assert.False(Directory.Exists(stage));
+            Assert.Null(UpdateApply.Apply(root, self, log.Add));           // nothing staged
+        }
+        finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
+    }
+}
+
+public class FrameStatsTests
+{
+    [Fact]
+    public void Average_and_one_percent_low()
+    {
+        var s = new FrameStats();
+        for (int i = 0; i < 99; i++) s.Add(0.01f);   // 100 fps
+        s.Add(0.05f);                                 // one 50 ms hitch
+        Assert.Equal(100, s.Count);
+        Assert.InRange(s.AvgFps, 96, 97);             // 100 frames in 1.04 s
+        Assert.InRange(s.Low1Fps, 19.9, 20.1);
+        Assert.InRange(s.MaxMs, 49.9, 50.1);
+        s.Add(0); s.Add(-1);                           // ignored
+        Assert.Equal(100, s.Count);
+        s.Clear();
+        Assert.Equal(0, s.AvgFps);
+    }
+}
+
+public class PerfRulesTests
+{
+    [Fact]
+    public void Bottleneck_classification()
+    {
+        Assert.Equal("gpu", PerfRules.Bottleneck(20, 8, 19, false));
+        Assert.Equal("cpu", PerfRules.Bottleneck(20, 19, 6, false));
+        Assert.Equal("vsync/cap", PerfRules.Bottleneck(4.2, 2, 2, true));
+        Assert.Equal("mixed", PerfRules.Bottleneck(20, 14, 13, false));
+        Assert.Equal("unknown", PerfRules.Bottleneck(20, 0, 0, false));
+        Assert.Equal("", PerfRules.Bottleneck(0, 5, 5, false));
+    }
+
+    [Fact]
+    public void Folder_link_and_status_key_clash_with_the_mod_menu()
+    {
+        Assert.Equal("file:///Z:/home/user/Pummel%20Party/BepInEx/data/avatar-skins/",
+            FolderLink.Url(@"Z:\home\user\Pummel Party\BepInEx\data\avatar-skins"));
+        Assert.Equal("file:///C:/a%23b/", FolderLink.Url("C:/a#b/"));
+        Assert.Equal("file:///home/x/", FolderLink.Url("/home/x"));
+        Assert.Equal("/home/user/Pummel Party/BepInEx", FolderLink.WineUnixPath(@"Z:\home\user\Pummel Party\BepInEx"));
+        Assert.Equal("/", FolderLink.WineUnixPath("Z:"));
+        Assert.Null(FolderLink.WineUnixPath(@"C:\Games\avatars"));
+        Assert.Equal("file:///home/user/Pummel%20Party/", FolderLink.Url(FolderLink.WineUnixPath(@"Z:\home\user\Pummel Party")));
+        Assert.True(FolderLink.StatusKeyClashes("F4", false, true));
+        Assert.False(FolderLink.StatusKeyClashes("F4", true, true));
+        Assert.False(FolderLink.StatusKeyClashes("F4", false, false));
+        Assert.False(FolderLink.StatusKeyClashes("F6", false, true));
     }
 }

@@ -26,6 +26,8 @@ namespace AvatarSkins
         public float[] Weights;
         public int[] Indices;
         public int Material = -1;
+        /// <summary>Morph target position deltas (Unity coordinates), one per mesh target name; null entries allowed.</summary>
+        public readonly List<float[]> Targets = new List<float[]>();
         public int VertexCount => Positions.Length / 3;
     }
 
@@ -33,6 +35,8 @@ namespace AvatarSkins
     {
         public string Name;
         public readonly List<PrimitiveData> Primitives = new List<PrimitiveData>();
+        /// <summary>Morph target names (extras.targetNames), become blendshapes.</summary>
+        public readonly List<string> TargetNames = new List<string>();
     }
 
     public sealed class SkinData
@@ -52,6 +56,12 @@ namespace AvatarSkins
         public bool DoubleSided;
         /// <summary>Toon shader values, null if none.</summary>
         public ToonData Toon;
+        /// <summary>Slot name for the in-game menu (extras.avatarSkinsSlot), null if none.</summary>
+        public string Slot;
+        /// <summary>Default main colour applied by the shader (extras.avatarSkinsColor), null if baked into the texture.</summary>
+        public ColorSetting RuntimeColor;
+        /// <summary>Decals the shader draws (extras.avatarSkinsDecals), null if baked into the texture.</summary>
+        public DecalData RuntimeDecals;
     }
 
     /// <summary>
@@ -68,6 +78,8 @@ namespace AvatarSkins
         public Dictionary<string, int> HumanBones = new Dictionary<string, int>();
         /// <summary>Avatar scale factor from extras.avatarSkins.scale (converter, --scale), default 1.</summary>
         public float Scale = 1f;
+        /// <summary>In-game menu from extras.avatarSkins.expressions (empty if none).</summary>
+        public ExpressionData Expressions = new ExpressionData();
 
         public int TriangleCount
         {
@@ -115,6 +127,7 @@ namespace AvatarSkins
             float? sc = (float?)(js["extras"]?["avatarSkins"]?["scale"]);
             if (sc.HasValue && sc.Value > 0.01f && sc.Value < 100f)
                 model.Scale = sc.Value;
+            model.Expressions = ExpressionData.FromJson(js["extras"]?["avatarSkins"]?["expressions"]);
             return model;
         }
 
@@ -150,6 +163,9 @@ namespace AvatarSkins
         private static MeshData ReadMesh(Glb glb, JObject m)
         {
             var md = new MeshData { Name = (string)m["name"] ?? "" };
+            if (m["extras"]?["targetNames"] is JArray names)
+                foreach (var n in names)
+                    md.TargetNames.Add((string)n ?? "");
             foreach (JObject p in (JArray)m["primitives"])
             {
                 int mode = (int?)p["mode"] ?? 4;
@@ -181,6 +197,13 @@ namespace AvatarSkins
                         idx[i] = i;
                 }
                 pd.Indices = Coords.FlipWinding(idx);
+                if (p["targets"] is JArray targets)
+                    foreach (var t in targets)
+                    {
+                        int? acc = (int?)t["POSITION"];
+                        var d = acc.HasValue ? Coords.Positions(glb.ReadFloats(acc.Value)) : null;
+                        pd.Targets.Add(d != null && d.Length == pd.Positions.Length ? d : null);
+                    }
                 md.Primitives.Add(pd);
             }
             return md;
@@ -224,6 +247,9 @@ namespace AvatarSkins
             if (tex.HasValue && textures != null && tex.Value < textures.Count)
                 md.Image = (int?)textures[tex.Value]["source"] ?? -1;
             md.Toon = ToonData.FromExtras(m);
+            md.Slot = (string)m["extras"]?["avatarSkinsSlot"];
+            md.RuntimeColor = ColorSetting.FromJson(m["extras"]?["avatarSkinsColor"]);
+            md.RuntimeDecals = DecalData.FromJson(m["extras"]?["avatarSkinsDecals"]);
             return md;
         }
 

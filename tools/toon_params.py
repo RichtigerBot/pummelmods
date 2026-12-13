@@ -1,15 +1,26 @@
 """Translate Poiyomi material values into a small, shader-neutral description for the mod's toon shader.
 
 Textures are given as paths; vrm_patch.py embeds them and replaces them with image indices.
-Only part of Poiyomi is reproduced: 2 rim lights, 4 matcaps, 2 emissions, glitter, outline.
+Only part of Poiyomi is reproduced: shading (lighting mode), 2 rim lights, 4 matcaps, 2 emissions, glitter, outline,
+RGBA colour masks and part of the post processing (tint, hue, saturation, brightness).
 """
 from __future__ import annotations
 
+import math
 import re
 
 MAX_RIM = 2
 MAX_MATCAP = 4
 MAX_EMISSION = 2
+# The game renders without bloom/tonemapping: emission beyond ~1.5 only clips to white (patchy).
+EMISSION_CAP = 1.5
+
+
+def emission_level(color: list[float], strength: float) -> tuple[list[float], float]:
+    """Split an HDR colour into a colour <= 1 and its intensity; total strength softly limited to EMISSION_CAP."""
+    k = max(max(color[:3]), 1.0)
+    level = EMISSION_CAP * math.tanh(k * strength / EMISSION_CAP)
+    return [round(x / k, 4) for x in color[:3]] + list(color[3:]), round(level, 4)
 
 
 class Props:
@@ -40,6 +51,22 @@ def _hue(p: Props, enabled: str, value: str) -> float:
     return round(p.f(value) % 1.0, 4) if p.on(enabled) else 0.0
 
 
+# Blend modes as in Poiyomi's own rim style (_RimPoiBlendMode): add, replace, multiply, mixed, screen.
+RIM_MODES = ("add", "replace", "multiply", "mixed", "screen")
+_LIL_RIM_MODE = {0: 1, 1: 0, 2: 4, 3: 2}  # lilToon style (_RimBlendMode): replace, add, screen, multiply
+
+
+def rim_mode(p: Props, n: str) -> int:
+    """Index into RIM_MODES. Style 0 = Poiyomi, 1 = UTS2 (always adds), 2 = lilToon."""
+    style = int(p.f(f"_Rim{n}Style", 0))
+    if style == 2:
+        return _LIL_RIM_MODE.get(int(p.f(f"_Rim{n}BlendMode", 1)), 0)
+    if style == 0:
+        m = int(p.f(f"_RimPoi{n}BlendMode", 0))
+        return m if 0 <= m < len(RIM_MODES) else 0
+    return 0
+
+
 def rims(p: Props) -> list[dict]:
     res = []
     for n, enable in (("", "_EnableRimLighting"), ("2", "_EnableRim2Lighting")):
@@ -47,6 +74,7 @@ def rims(p: Props) -> list[dict]:
             continue
         pre = f"_Rim{n}"
         res.append({
+            "mode": rim_mode(p, n),
             "color": p.c(f"{pre}LightColor"),
             "width": round(p.f(f"{pre}Width", 0.8), 4),
             "sharpness": round(p.f(f"{pre}Sharpness", 0.25), 4),
@@ -61,12 +89,13 @@ def rims(p: Props) -> list[dict]:
 
 def matcaps(p: Props) -> list[dict]:
     res = []
-    for n in ("", "2", "3", "4"):
+    for i, n in enumerate(("", "2", "3", "4")):
         enable = f"_Matcap{n}Enable"
         if not p.on(enable):
             continue
         pre = f"_Matcap{n}"
         entry = {
+            "index": i,  # Poiyomi matcap number 0–3 (key of the menu effects)
             "tex": p.t(pre),
             "mask": p.t(f"{pre}Mask"),
             "color": p.c(f"{pre}Color"),
@@ -81,12 +110,17 @@ def matcaps(p: Props) -> list[dict]:
             "baseMix": round(p.f(f"{pre}BaseColorMix"), 4),
             "hue": _hue(p, f"{pre}HueShiftEnabled", f"{pre}HueShift"),
         }
-        # Leave out when without effect (all blend amounts 0)
-        if entry["intensity"] <= 0 or max(entry["replace"], entry["multiply"], entry["add"], entry["screen"],
-                                           entry["addToLight"], entry["emission"]) <= 0:
-            continue
+        # invisible ones (all blend amounts 0) stay: the menu may turn them on; vrm_patch drops them elsewhere
         res.append(entry)
     return res[:MAX_MATCAP]
+
+
+def matcap_visible(m: dict) -> bool:
+    """False when the matcap changes nothing (intensity or all blend amounts 0)."""
+    return m.get("intensity", 1.0) > 0 and max(m.get(k, 0.0) for k in MATCAP_BLENDS + ("addToLight", "emission")) > 0
+
+
+MATCAP_BLENDS = ("replace", "multiply", "add", "screen")
 
 
 def emissions(p: Props) -> list[dict]:
@@ -94,26 +128,29 @@ def emissions(p: Props) -> list[dict]:
     for i, n in enumerate(("", "1", "2", "3")):
         if not p.on(f"_EnableEmission{n}"):
             continue
-        strength = p.f(f"_EmissionStrength{n}")
+        strength = max(p.f(f"_EmissionStrength{n}"), 0.0)
         color = p.c(f"_EmissionColor{n}")
-        if strength <= 0 or max(color[:3]) <= 0:
-            continue
+        # dark emissions stay (strength 0): the menu may turn them up; vrm_patch drops them elsewhere
+        color, level = emission_level(color, strength) if max(color[:3]) > 0 else (list(color[:3]) + list(color[3:]), 0.0)
         res.append({
+            "index": i,
             "map": p.t(f"_EmissionMap{n}"),
             "mask": p.t(f"_EmissionMask{n}"),
             "color": color,
-            "strength": round(strength, 4),
+            "strength": level,
             "baseColor": p.on(f"_EmissionBaseColorAsMap{n}"),
             "replace": p.on(f"_EmissionReplace{i}"),
             "pan": [round(x, 4) for x in p.c(f"_EmissionMap{n}Pan", (0, 0, 0, 0))[:2]],
             "maskPan": [round(x, 4) for x in p.c(f"_EmissionMask{n}Pan", (0, 0, 0, 0))[:2]],
             "hue": _hue(p, f"_EmissionHueShiftEnabled{n}", f"_EmissionHueShift{n}"),
         })
+    res.sort(key=lambda e: e["strength"] <= 0)  # bright ones first when more than MAX_EMISSION are on
     return res[:MAX_EMISSION]
 
 
 def glitter(p: Props) -> dict | None:
-    if not p.on("_GlitterEnable") or p.f("_GlitterBrightness") <= 0:
+    """Glitter; brightness 0 stays (the menu may turn it up, FERN "Oily Skin"), vrm_patch drops it elsewhere."""
+    if not p.on("_GlitterEnable"):
         return None
     mm = p.c("_GlitterMinMaxSize", (0.1, 0.5, 0, 1))
     return {
@@ -122,12 +159,57 @@ def glitter(p: Props) -> dict | None:
         "frequency": round(p.f("_GlitterFrequency", 300), 4),
         "size": round(p.f("_GlitterSize", 0.3), 4),
         "minMaxSize": [round(mm[0], 4), round(mm[1], 4)],
-        "brightness": round(p.f("_GlitterBrightness", 1), 4),
+        "brightness": round(max(p.f("_GlitterBrightness", 1), 0.0), 4),
         "surfaceColor": round(p.f("_GlitterUseSurfaceColor"), 4),
         "bias": round(p.f("_GlitterBias", 0.8), 4),
         "jitter": round(p.f("_GlitterJitter", 1), 4),
         "angle": round(p.f("_GlitterAngleRange", 90), 4),
     }
+
+
+RGB_CHANNELS = ("Red", "Green", "Blue", "Alpha")
+
+
+def rgb_mask(p: Props, tex_st: dict) -> dict | None:
+    """Poiyomi "RGBA Color Masking": up to 4 layers (red, green, blue, alpha), each colour × its texture blended onto the
+    base colour where its channel of the mask texture is set (no mask = white). Only a mask texture on UV0 (not vertex
+    colours). Layers with colour alpha 0 stay (FERN: lipstick toggles fade them in), vrm_patch drops them elsewhere.
+    "index" = 0–3 (red … alpha)."""
+    if not p.on("_RGBMaskEnabled") or int(p.f("_RGBMaskType")) != 0 or int(p.f("_RGBMaskUV")) != 0:
+        return None
+    layers = []
+    for i, ch in enumerate(RGB_CHANNELS):
+        if p.f(f"_RGBA{ch}Enable", 1.0) < 0.5 or int(p.f(f"_{ch}TextureUV")) != 0:
+            continue
+        if f"_RGBA{ch}BlendType" in p.floats:
+            blend = int(p.f(f"_RGBA{ch}BlendType"))
+        else:  # before Poiyomi 9: one switch for all layers
+            blend = 2 if p.on("_RGBBlendMultiplicative") else 0
+        if blend not in DECAL_BLENDS:
+            continue
+        layers.append({
+            "index": i,
+            "tex": p.t(f"_{ch}Texture"),
+            "st": [round(x, 6) for x in tex_st.get(f"_{ch}Texture", IDENTITY_ST)],
+            "color": p.c(f"_{ch}Color", (1, 1, 1, 1)),
+            "blend": blend,
+            "channel": int(p.f(f"_Rgb{ch}MaskChannel", i)) % 4 if i < 3 else 3,
+        })
+    if not layers:
+        return None
+    return {"mask": p.t("_RGBMask"), "maskSt": [round(x, 6) for x in tex_st.get("_RGBMask", IDENTITY_ST)], "layers": layers}
+
+
+POST_DEFAULT = {"tint": [1.0, 1.0, 1.0], "hue": 0.0, "saturation": 1.0, "brightness": 1.0}
+
+
+def post(p: Props) -> dict | None:
+    """Poiyomi post processing, the part the shader reproduces: tint (× RGB), hue, saturation, brightness."""
+    if not p.on("_PostProcess"):
+        return None
+    tint = [round(a * b, 4) for a, b in zip(p.c("_PPTint")[:3], p.c("_PPRGB")[:3])]
+    return {"tint": tint, "hue": round(p.f("_PPHue") % 1.0, 4), "saturation": round(p.f("_PPSaturation", 1.0), 4),
+            "brightness": round(p.f("_PPBrightness", 1.0), 4)}
 
 
 def outline(p: Props) -> dict | None:
@@ -148,6 +230,16 @@ CUTOUT_MODES = {1}
 CLIPPED_BLEND_MODES = {9}
 
 
+def visible_cutoff(p: Props) -> float:
+    """Alpha cutoff for the exported material. Above 1 clips every pixel: that is how creators hide clothes
+    (FERN: _Cutoff_TShirt = 1.001), and the menu shows those slots again. Then the plain _Cutoff counts, else 0.5."""
+    cut = p.f("_Cutoff", 0.5)
+    if cut > 1.0:
+        base = float(p.floats.get("_Cutoff", 0.5))
+        cut = base if base <= 1.0 else 0.5
+    return round(cut, 4)
+
+
 def alpha(p: Props, tex_st: dict) -> dict:
     """How the material uses alpha: glTF alphaMode (OPAQUE/MASK/BLEND), cutoff and the Poiyomi alpha map/offset to
     bake into the main texture's alpha channel."""
@@ -155,7 +247,7 @@ def alpha(p: Props, tex_st: dict) -> dict:
     if mode <= 0 or p.on("_AlphaForceOpaque"):  # Poiyomi sets alpha to 1 before clipping/blending
         return {"alpha_mode": "OPAQUE"}
     res = {"alpha_mode": "MASK" if mode in CUTOUT_MODES else "BLEND",
-           "alpha_cutoff": round(p.f("_Cutoff", 0.5), 4) if mode in CUTOUT_MODES | CLIPPED_BLEND_MODES else 0.0}
+           "alpha_cutoff": visible_cutoff(p) if mode in CUTOUT_MODES | CLIPPED_BLEND_MODES else 0.0}
     if abs(p.f("_AlphaMod")) > 1e-4:
         res["alpha_mod"] = round(p.f("_AlphaMod"), 4)
     mask, mask_mode = p.t("_AlphaMask"), int(p.f("_MainAlphaMaskMode", 2))
@@ -169,21 +261,21 @@ def alpha(p: Props, tex_st: dict) -> dict:
 def decals(p: Props, tex_st: dict) -> tuple[list[dict], int]:
     """Poiyomi decals (up to 4) for baking into the main texture: placement in UV space, colour, blend mode, alpha.
     Only decals on UV0 with a bakeable blend mode; returns (decals, number skipped). Animated values (toggles that
-    fade a decal via its alpha) are already in the floats."""
+    fade a decal via its alpha) are already in the floats. Faded decals stay in the list (alpha 0, the menu may fade
+    them in); "index" is the Poiyomi decal number 0–3."""
     res, skipped = [], 0
     for i, n in enumerate(("", "1", "2", "3")):
         if not p.on(f"_DecalEnabled{n}"):
             continue
         color = p.c(f"_DecalColor{n}")
         alpha = p.f(f"_DecalBlendAlpha{n}", 1.0)
-        if alpha * color[3] <= 1e-3:
-            continue  # faded out (e.g. a toggle that is off)
         blend = int(p.f(f"_DecalBlendType{n}"))
         blend = LEGACY_DECAL_BLEND.get(blend, blend)
         if int(p.f(f"_DecalTexture{n}UV")) != 0 or blend not in DECAL_BLENDS:
             skipped += 1
             continue
         res.append({
+            "index": i,
             "texture": p.t(f"_DecalTexture{n}"),
             "st": [round(x, 6) for x in tex_st.get(f"_DecalTexture{n}", IDENTITY_ST)],
             "color": color,
@@ -198,6 +290,19 @@ def decals(p: Props, tex_st: dict) -> tuple[list[dict], int]:
             "maskChannel": int(p.f(f"_Decal{i}MaskChannel", i)),
         })
     return res, skipped
+
+
+def decal_geometry(d: dict) -> tuple[list[float], list[float]]:
+    """Placement of a decal for the shader, same maths as blender_export.decal_uv: rect = (lo u, lo v, hi u, hi v)
+    of the decal rectangle, rot = (centre u, centre v, cos, sin) of the rotation around it."""
+    so = d.get("side") or [0, 0, 0, 0]
+    so = (-so[0], so[1], -so[2], so[3])
+    px, py = d["position"]
+    sx, sy = d["scale"]
+    th = math.radians(d.get("rotation", 0.0))
+    rot = [px + (so[0] + so[1]) / 2, py + (so[2] + so[3]) / 2, math.cos(th), math.sin(th)]
+    rect = [-sx / 2 + px + so[0], -sy / 2 + py + so[2], sx / 2 + px + so[1], sy / 2 + py + so[3]]
+    return [round(x, 6) for x in rect], [round(x, 6) for x in rot]
 
 
 def is_height_map(path: str) -> bool:
@@ -218,6 +323,44 @@ def normal(p: Props, tex_st: dict) -> dict | None:
     return {"tex": tex, "scale": round(scale, 4), "st": [round(x, 4) for x in tex_st.get("_BumpMap", IDENTITY_ST)]}
 
 
+# Poiyomi _LightingMode: 0 TextureRamp, 1 Multilayer Math, 2 Wrapped, 3 Skin, 4 ShadeMap, 5 Flat, 6 Realistic,
+# 7 Cloth, 8 SDF. The mod's shader knows four kinds: flat (the mod's global shading setting), toon (shadow colour
+# with border and blur), ramp (texture by half Lambert) and lambert (with wrap).
+LIGHT_KINDS = ("flat", "toon", "ramp", "lambert")
+
+
+def lighting(p: Props) -> dict | None:
+    """Shading of the material; None = flat (the mod's global shading setting decides, as before)."""
+    if "_LightingMode" not in p.floats:
+        return None
+    mode = int(p.f("_LightingMode", 5))
+    strength = max(0.0, min(1.0, p.f("_ShadowStrength", 1.0)))
+    if strength < 0.01 or mode in (5, 7, 8):
+        return None  # flat, or modes not reproduced (cloth, SDF face shadows)
+    res = {"kind": "", "strength": round(strength, 4), "border": 0.5, "blur": 0.1, "offset": 0.0, "wrap": 0.0,
+           "color": [1.0, 1.0, 1.0, 1.0]}
+    if mode == 0:
+        tex = p.t("_ToonRamp")
+        if tex:
+            res.update(kind="ramp", tex=tex, offset=round(p.f("_ShadowOffset", 0.0), 4))
+        else:  # Poiyomi's default ramp lies in the Poiyomi package: a soft step to grey
+            res.update(kind="toon", border=round(0.5 - p.f("_ShadowOffset", 0.0) * 0.5, 4), blur=0.3,
+                       color=[0.6, 0.6, 0.6, 1.0])
+    elif mode == 1:
+        res.update(kind="toon", border=round(p.f("_ShadowBorder", 0.5), 4), blur=round(p.f("_ShadowBlur", 0.1), 4),
+                   color=p.c("_ShadowColor", (0.7, 0.75, 0.85, 1.0)))
+    elif mode == 4:
+        res.update(kind="toon", border=round(p.f("_BaseColor_Step", 0.5), 4),
+                   blur=round(max(p.f("_BaseShade_Feather", 0.0001), 0.0001), 4), color=p.c("_1st_ShadeColor"))
+    elif mode == 2:
+        res.update(kind="lambert", wrap=round(max(0.0, p.f("_LightingWrappedWrap", 0.0)), 4))
+    else:  # 3 skin, 6 realistic
+        res.update(kind="lambert")
+    if res["kind"] == "toon" and min(res["color"][:3]) > 0.99:
+        return None  # white shadow colour: no shading at all
+    return res
+
+
 def toon_params(floats: dict, colors: dict, textures: dict, suffix: str | None, tex_path, tex_st: dict | None = None) -> dict:
     """Description for the toon shader. tex_path: guid -> file path or None; tex_st: tiling/offset per texture."""
     p = Props(floats, colors, textures, suffix, tex_path)
@@ -229,9 +372,18 @@ def toon_params(floats: dict, colors: dict, textures: dict, suffix: str | None, 
     n = normal(p, tex_st or {})
     if n:
         res["normal"] = n
+    light = lighting(p)
+    if light:
+        res["lighting"] = light
     g = glitter(p)
     if g:
         res["glitter"] = g
+    rgb = rgb_mask(p, tex_st or {})
+    if rgb:
+        res["rgbMask"] = rgb
+    pp = post(p)
+    if pp:
+        res["post"] = pp
     o = outline(p)
     if o:
         res["outline"] = o

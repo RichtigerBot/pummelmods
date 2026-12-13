@@ -21,8 +21,17 @@ namespace AvatarSkins
         internal static ConfigEntry<string> LanguageCfg;
         /// <summary>Runtime switch (F8), not saved.</summary>
         internal static bool Active = true;
+        /// <summary>Raised when a config value changes that the avatars were built with; drivers then rebuild.</summary>
+        internal static int ConfigVersion;
+        private static ConfigReaction _pending = ConfigReaction.None;
+        private static float _pendingAt;
+        private static bool _pendingActive;
         internal static ConfigEntry<float> Size;
-        internal static ConfigEntry<bool> HideHatCfg, HideCapeCfg;
+        internal static ConfigEntry<bool> HideHatCfg, HideCapeCfg, HideExtrasCfg, PreciseBoundsCfg;
+        internal static bool PreciseBounds => PreciseBoundsCfg?.Value ?? false;
+        internal static ConfigEntry<bool> CastShadowsCfg, ExtraLightsCfg;
+        /// <summary>Bumped when a render option changes; drivers re-apply shadows/passes.</summary>
+        internal static int RenderOptionsVersion = 1;
         internal static ConfigEntry<string> ShaderMode;
         internal static ConfigEntry<KeyboardShortcut> ToggleKey, CycleKey;
         private string _toast;
@@ -34,12 +43,16 @@ namespace AvatarSkins
         internal static float OutlineFactor => OutlineCfg?.Value ?? 1f;
         internal static bool HideHat => HideHatCfg.Value;
         internal static bool HideCape => HideCapeCfg.Value;
+        internal static bool HideExtras => HideExtrasCfg.Value;
         private Harmony _harmony;
 
         internal static string AvatarDir =>
             string.IsNullOrWhiteSpace(Folder.Value)
                 ? Path.Combine(Path.Combine(Paths.BepInExRootPath, "data"), "avatar-skins")
                 : Folder.Value;
+
+        /// <summary>Entries for the mod menu (modmenue.pummelparty, found by reflection; see ../mod-menue/README.md).</summary>
+        public System.Collections.IEnumerable ModMenuItems() => ExpressionMenu.Items();
 
         private void Awake()
         {
@@ -56,12 +69,23 @@ namespace AvatarSkins
             FitCfg = B("FitTo", "head", "Automatic size: head = head as high as on the game figure, hips = hips as high.");
             HideHatCfg = B("HideHat", true, "Hide the game figure's hat while an avatar is shown (the hat is moved onto the avatar's head unless hidden).");
             HideCapeCfg = B("HideCape", false, "Hide the game figure's cape while an avatar is shown.");
+            HideExtrasCfg = B("HideExtras", true,
+                "Hide the game figure's body extra cosmetic (sits on a figure bone, mostly the hips, and would float next to the avatar).");
+            PreciseBoundsCfg = B("PreciseBounds", false,
+                "Recompute the avatar bounds every frame (old behaviour, costs a lot of CPU with large avatars). Off = measured once, kept fixed.");
+            CastShadowsCfg = B("CastShadows", true,
+                "Avatars cast shadows. Each shadow-casting light draws every avatar again (point lights 6 times): off = faster with many avatars.");
+            ExtraLightsCfg = B("ExtraLights", true,
+                "Toon shader: additional lights (lamps, effects) light the avatar in an extra pass per light. Off = only the main light, faster.");
+            CastShadowsCfg.SettingChanged += (_, __) => RenderOptionsVersion++;
+            ExtraLightsCfg.SettingChanged += (_, __) => RenderOptionsVersion++;
             ShaderMode = B("Shader", "auto",
                 "auto = toon shader from avatarskins.shaders (rim, matcap, emission, glitter, outline), else the game figure's shader; toon; game; Standard; or a shader name.");
             GlitterCfg = B("Glitter", 1.0f, "Factor on glitter brightness (toon shader). 0 = off.");
-            OutlineCfg = B("Outline", 1.0f, "Factor on outline width (toon shader). 0 = off.");
+            OutlineCfg = B("Outline", 1.0f, "Factor on outline width (toon shader). 0 = off (the outline pass is skipped, faster).");
+            OutlineCfg.SettingChanged += (_, __) => RenderOptionsVersion++;
             ExposureCfg = B("Brightness", 0.65f, "Toon shader brightness (1 = full light, lower = darker).");
-            ShadeCfg = B("Shading", 0.35f, "Shading towards the light direction: 0 = flat, 1 = full shadow side.");
+            ShadeCfg = B("Shading", 0.35f, "Shading towards the light direction: 0 = flat, 1 = full shadow side. Materials with their own shading (Poiyomi ramp/toon/realistic) reach full strength from 0.5.");
             ToonShader.ApplyGlobals(ExposureCfg.Value, ShadeCfg.Value);
             ExposureCfg.SettingChanged += (_, __) => ToonShader.ApplyGlobals(ExposureCfg.Value, ShadeCfg.Value);
             ShadeCfg.SettingChanged += (_, __) => ToonShader.ApplyGlobals(ExposureCfg.Value, ShadeCfg.Value);
@@ -72,10 +96,21 @@ namespace AvatarSkins
             Loc.Language = Loc.Resolve(LanguageCfg.Value, Application.systemLanguage.ToString());
             LanguageCfg.SettingChanged += (_, __) => Loc.Language = Loc.Resolve(LanguageCfg.Value, Application.systemLanguage.ToString());
             Active = Enabled.Value;
-            MaterialFactory.Mode = ShaderMode.Value.Trim().ToLowerInvariant() == "standard" ? "Standard" : ShaderMode.Value.Trim();
-            if (MaterialFactory.Mode.Equals("auto", StringComparison.OrdinalIgnoreCase)) MaterialFactory.Mode = "auto";
-            if (MaterialFactory.Mode.Equals("game", StringComparison.OrdinalIgnoreCase) || MaterialFactory.Mode.Equals("spiel", StringComparison.OrdinalIgnoreCase)) MaterialFactory.Mode = "game";
-            if (MaterialFactory.Mode.Equals("toon", StringComparison.OrdinalIgnoreCase)) MaterialFactory.Mode = "toon";
+            // values changed while the game runs (mod menu, config editors) take effect at once
+            Config.SettingChanged += (_, e) =>
+            {
+                if (e.ChangedSetting.Definition.Section != s)
+                    return;
+                var r = ConfigReactions.Of(e.ChangedSetting.Definition.Key);
+                if (r == ConfigReaction.None)
+                    return;
+                if (r == ConfigReaction.Active)
+                    _pendingActive = true;
+                else if (r > _pending)
+                    _pending = r;
+                _pendingAt = Time.realtimeSinceStartup + 0.3f; // sliders: once after the last change
+            };
+            MaterialFactory.Mode = ShaderModeOf(ShaderMode.Value);
             ToonShader.Load(Path.GetDirectoryName(Info.Location), AvatarDir);
 
             _harmony = new Harmony(MyPluginInfo.PLUGIN_GUID);
@@ -85,6 +120,14 @@ namespace AvatarSkins
             AvatarSync.BindConfig(Config);
             bool sync = ConfigMigrator.Bind(Config, ConfigCompat.SyncSection, "Enabled", true, "Share avatars with other players (Steam, only players with this mod).").Value;
             ConfigMigrator.RemoveObsolete(Config);
+            Updater.BindConfig(Config);
+            gameObject.AddComponent<Updater>();
+            PerfMonitor.BindConfig(Config);
+            gameObject.AddComponent<PerfMonitor>();
+            ExpressionRadial.BindConfig(Config);
+            gameObject.AddComponent<ExpressionRadial>();
+            PerfRecorder.BindConfig(Config);
+            gameObject.AddComponent<PerfRecorder>();
             if (sync)
                 gameObject.AddComponent<AvatarSync>();
             var files = Directory.GetFiles(AvatarDir).Select(Path.GetFileName).Where(f => f.EndsWith(".vrm", StringComparison.OrdinalIgnoreCase) || f.EndsWith(".glb", StringComparison.OrdinalIgnoreCase)).ToArray();
@@ -96,20 +139,60 @@ namespace AvatarSkins
             if (CycleKey.Value.IsDown())
                 CycleOwn();
             if (ToggleKey.Value.IsDown())
+                SetActive(!Active);
+            if ((_pending != ConfigReaction.None || _pendingActive) && Time.realtimeSinceStartup >= _pendingAt)
             {
-                Active = !Active;
-                Logger.LogInfo("avatars " + (Active ? "on" : "off") + $" ({AvatarDriver.All.Count} shown)");
-                if (!Active)
-                {
-                    foreach (var d in AvatarDriver.All.ToArray())
-                        if (d != null)
-                        { d.Release(); Destroy(d.gameObject); }
-                }
-                else
-                {
-                    Patches.RefreshAll();
-                }
+                var r = _pending;
+                bool active = _pendingActive;
+                _pending = ConfigReaction.None;
+                _pendingActive = false;
+                if (active && Enabled.Value != Active)
+                    SetActive(Enabled.Value);
+                if (r != ConfigReaction.None)
+                    ApplyConfigChange(r);
             }
+        }
+
+        private void ApplyConfigChange(ConfigReaction r)
+        {
+            Logger.LogInfo("config changed: " + r);
+            if (r == ConfigReaction.Reload)
+            {
+                MaterialFactory.Mode = ShaderModeOf(ShaderMode.Value);
+                foreach (var d in AvatarDriver.All.ToArray())
+                    if (d != null)
+                    { d.Release(); Destroy(d.gameObject); }
+                AvatarLibrary.Clear();
+            }
+            ConfigVersion++;
+            if (Active)
+                Patches.RefreshAll();
+        }
+
+        private void SetActive(bool on)
+        {
+            Active = on;
+            Logger.LogInfo("avatars " + (Active ? "on" : "off") + $" ({AvatarDriver.All.Count} shown)");
+            if (!Active)
+            {
+                foreach (var d in AvatarDriver.All.ToArray())
+                    if (d != null)
+                    { d.Release(); Destroy(d.gameObject); }
+            }
+            else
+            {
+                Patches.RefreshAll();
+            }
+        }
+
+        private static string ShaderModeOf(string v)
+        {
+            v = (v ?? "").Trim();
+            if (v.Equals("standard", StringComparison.OrdinalIgnoreCase)) return "Standard";
+            if (v.Equals("auto", StringComparison.OrdinalIgnoreCase)) return "auto";
+            if (v.Equals("game", StringComparison.OrdinalIgnoreCase) || v.Equals("spiel", StringComparison.OrdinalIgnoreCase)) return "game";
+            if (v.Equals("toon", StringComparison.OrdinalIgnoreCase)) return "toon";
+            return v;
         }
 
         private void CycleOwn()

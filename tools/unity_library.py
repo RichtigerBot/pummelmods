@@ -162,6 +162,13 @@ def renderer_names(path: str) -> dict:
     return res
 
 
+def object_names(path: str) -> dict:
+    """fileID of every GameObject in a serialized file -> its name."""
+    d, objs, e = load(path)
+    return {pid: read_value(R(d, off, e), tree)["m_Name"] for pid, (off, size, (cid, tree)) in objs.items()
+            if cid == 1 and tree is not None}
+
+
 def _guid_bytes(guid: str) -> bytes:
     """Unity stores GUIDs with the two hex digits of each byte swapped."""
     return bytes(int(guid[i + 1] + guid[i], 16) for i in range(0, 32, 2))
@@ -195,6 +202,19 @@ def fbx_renderer_names(project: str, fbx_guid: str) -> dict:
         try:
             names = renderer_names(path)
         except Exception:  # noqa: BLE001  unknown format version or not a model artifact
+            continue
+        if names:
+            return names
+    return {}
+
+
+def fbx_object_names(project: str, fbx_guid: str) -> dict:
+    """fileID -> name for the GameObjects of an imported FBX; {} if the Library does not tell."""
+    library = os.path.join(project, "Library")
+    for path in artifact_candidates(library, fbx_guid):
+        try:
+            names = object_names(path)
+        except Exception:  # noqa: BLE001
             continue
         if names:
             return names

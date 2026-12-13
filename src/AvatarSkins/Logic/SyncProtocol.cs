@@ -164,6 +164,9 @@ namespace AvatarSkins
     {
         public const int Window = 8;
         public const double Timeout = 6;
+        /// <summary>Give up only after the owner said "not offered" for this long without sending chunks.</summary>
+        public const double MissingGrace = 20;
+        private double _missingSince = -1;
 
         public readonly string Sha;
         public readonly long Size;
@@ -240,11 +243,30 @@ namespace AvatarSkins
         }
 
         public byte[] Data => _data;
+
+        /// <summary>
+        /// The owner answered "not offered". That also happens briefly (lobby data changing, someone joining), so keep the
+        /// chunks and let the timeouts ask again; true = gone for MissingGrace seconds without progress, give up.
+        /// </summary>
+        public bool OwnerMissing(double now)
+        {
+            if (_missingSince < 0 || LastProgress > _missingSince)
+                _missingSince = now;
+            return now - _missingSince >= MissingGrace;
+        }
     }
 
     /// <summary>Who may see which avatar of another player.</summary>
     public static class SyncRules
     {
+        /// <summary>Own avatar may be shared: always-share switch, or this checksum was confirmed once.</summary>
+        public static bool OwnConfirmed(string ownSha, bool alwaysShare, ICollection<string> confirmed)
+            => ownSha != null && (alwaysShare || (confirmed != null && confirmed.Contains(ownSha)));
+
+        /// <summary>Host: why an avatar is approved without asking, or null (ask).</summary>
+        public static string AutoApproveReason(bool identicalFile, bool trustedId, bool friend)
+            => identicalFile ? "identical file in your folder" : trustedId ? "trusted Steam ID" : friend ? "Steam friend" : null;
+
         /// <summary>
         /// Visible once the host has approved it. With preview (host only, switch or button) also undecided ones,
         /// rejected ones never.

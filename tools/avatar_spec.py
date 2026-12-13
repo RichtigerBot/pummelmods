@@ -11,6 +11,7 @@ import os
 import re
 import sys
 
+import vrcfury
 from toon_params import IDENTITY_ST, Props, alpha, decals, toon_params
 from unity_assets import (Clip, Controller, GuidIndex, Material, discarded_tiles, expression_defaults, textures_by_name,
                           fully_dissolved, load_unity_yaml, prefab_renderer_overrides, read_guid)
@@ -25,11 +26,52 @@ def material_values(mat: Material, renderer_anim: dict[str, float]) -> dict[str,
     return floats
 
 
+def material_colors(mat: Material, renderer_anim: dict[str, float]) -> dict[str, tuple]:
+    """Material colours after applying animated components ("_DecalColor.r"; only colours the material has)."""
+    colors = dict(mat.colors)
+    for key, v in renderer_anim.items():
+        prop, _, comp = key.rpartition(".")
+        if prop in colors and comp in ("r", "g", "b", "a"):
+            c = list(colors[prop]) + [1.0] * (4 - len(colors[prop]))
+            c["rgba".index(comp)] = v
+            colors[prop] = tuple(c)
+    return colors
+
+
 def pick(floats: dict[str, float], base: str, suffix: str | None) -> float:
     """Poiyomi renames animated properties (base_suffix). Renamed variant first."""
     if suffix and f"{base}_{suffix}" in floats:
         return floats[f"{base}_{suffix}"]
     return floats.get(base, 0.0)
+
+
+def fully_clipped(floats: dict[str, float], suffix: str | None) -> bool:
+    """Alpha cutoff above 1 in a non-opaque Poiyomi mode clips every pixel: creators hide clothes this way
+    (FERN: _Cutoff_TShirt = 1.001). Opaque mode (_Mode 0) does not clip."""
+    if pick(floats, "_Mode", suffix) < 0.5:
+        return False
+    return pick(floats, "_Cutoff", suffix) > 1.0
+
+
+def color_adjust(floats: dict[str, float], suffix: str | None) -> dict | None:
+    """Poiyomi "Color Adjust" (gamma, saturation, brightness) if switched on and not neutral. Poiyomi 7 has no
+    toggle; there the values count whenever they differ from neutral. Hue stays separate (hue_shift)."""
+    def val(base, default):
+        if suffix and f"{base}_{suffix}" in floats:
+            return float(floats[f"{base}_{suffix}"])
+        return float(floats.get(base, default))
+    if any(k == "_MainColorAdjustToggle" or k.startswith("_MainColorAdjustToggle_") for k in floats) \
+            and val("_MainColorAdjustToggle", 0) < 0.5:
+        return None
+    res = {}
+    gamma, sat, br = val("_MainGamma", 1.0), val("_Saturation", 0.0), val("_MainBrightness", 0.0)
+    if abs(gamma - 1) > 1e-3:
+        res["gamma"] = round(gamma, 4)
+    if abs(sat) > 1e-3:
+        res["saturation"] = round(sat, 4)
+    if abs(br) > 1e-3:
+        res["brightness"] = round(br, 4)
+    return res or None
 
 
 def name_suffix(material_name: str | None) -> str | None:
@@ -69,13 +111,45 @@ def animated_suffix(floats: dict[str, float], renderer_anim: dict[str, float], m
     return None
 
 
-def mesh_active(anim: dict, mesh: str) -> bool:
+def on_mesh(path: str, mesh: str, foreign=()) -> bool:
+    """Animation path (from the avatar root) points at the mesh object: same name, also when nested in the FBX,
+    but not inside an object from another file (a prop with its own "Body")."""
+    if path == mesh:
+        return True
+    return path.endswith("/" + mesh) and not any(path == f or path.startswith(f + "/") for f in foreign)
+
+
+def blender_alias(mesh: str, meshes) -> str | None:
+    """Name the animations may use for a mesh that Blender exported with a duplicate suffix: "Body.001" is called
+    "Body" in the avatar when a prefab renames it (Tiramisu pup). Only if no other mesh is called that."""
+    m = re.match(r"^(.*)\.\d{3}$", mesh)
+    if not m or m.group(1) in meshes:
+        return None
+    return m.group(1)
+
+
+def on_mesh_or_alias(path: str, mesh: str, alias: str | None, foreign=()) -> bool:
+    return on_mesh(path, mesh, foreign) or (alias is not None and on_mesh(path, alias, foreign))
+
+
+def mesh_active(anim: dict, mesh: str, foreign=(), alias: str | None = None) -> bool:
     """False if the FX state switches the renderer's object off (m_IsActive) or disables the renderer (m_Enabled).
     Animation paths are relative to the avatar root; the mesh object is matched by its name."""
     for (path, attr), v in anim.items():
-        if attr in ("m_IsActive", "m_Enabled") and v < 0.5 and (path == mesh or path.endswith("/" + mesh)):
+        if attr in ("m_IsActive", "m_Enabled") and v < 0.5 and on_mesh_or_alias(path, mesh, alias, foreign):
             return False
     return True
+
+
+def main_color(colors: dict[str, tuple], sfx: str | None, renderer_anim: dict[str, float]) -> tuple:
+    """Main colour (_Color, renamed _Color_<suffix>). A material may carry several renamed copies (Underwear 1:
+    _Color_Underwear and _Color_Underwear1): if only one of them is animated, that one counts (FERN "Underwear White")."""
+    animated = sorted({k.rpartition(".")[0] for k in renderer_anim if k.startswith("_Color_")} & set(colors))
+    if sfx and f"_Color_{sfx}" in animated:
+        return colors[f"_Color_{sfx}"]
+    if len(animated) == 1:
+        return colors[animated[0]]
+    return colors.get(f"_Color_{sfx}") if sfx and f"_Color_{sfx}" in colors else colors.get("_Color", (1, 1, 1, 1))
 
 
 def slot_entry(mat_path: str, mat: Material, renderer_anim: dict[str, float], idx: GuidIndex) -> dict:
@@ -87,18 +161,25 @@ def slot_entry(mat_path: str, mat: Material, renderer_anim: dict[str, float], id
     if pick(floats, "_MainHueShiftToggle", sfx) >= 0.5:
         hue = pick(floats, "_MainHueShift", sfx) % 1.0
     tex = idx.get(mat.textures.get("_MainTex"))
-    color = mat.colors.get("_Color", (1, 1, 1, 1))
+    colors = material_colors(mat, renderer_anim)
+    color = main_color(colors, sfx, renderer_anim)
     entry = {
         "unity_material": os.path.basename(mat_path),
         "texture": tex,
         "color": list(color),
         "hue_shift": round(hue, 4),
-        "hidden": fully_dissolved(floats),
+        "hidden": fully_dissolved(floats) or fully_clipped(floats, sfx),
         "discard_uv": int(floats.get("_UDIMDiscardUV", 0)),
         "discard_tiles": [list(t) for t in discarded_tiles(floats, anim_sfx)],
-        "toon": toon_params(floats, mat.colors, mat.textures, sfx, idx.get, mat.tex_st),
+        "toon": toon_params(floats, colors, mat.textures, sfx, idx.get, mat.tex_st),
     }
-    props = Props(floats, mat.colors, mat.textures, sfx, idx.get)
+    adj = color_adjust(floats, sfx)
+    if adj:
+        entry["color_adjust"] = adj
+        mask = idx.get(mat.textures.get("_MainColorAdjustTexture"))
+        if mask:
+            entry["color_adjust_mask"] = mask
+    props = Props(floats, colors, mat.textures, sfx, idx.get)
     entry.update(alpha(props, mat.tex_st))
     entry["cutout"] = entry["alpha_mode"] != "OPAQUE"  # texture alpha is used (exported with the image)
     # decals are baked into the main texture (blender_export.bake_decals); only where the main texture is not tiled
@@ -121,6 +202,13 @@ def is_removed(fbx_mat: str, unity_name: str, cfg: dict) -> bool:
     return fbx_mat.lower() in hide or unity_name.lower() in hide
 
 
+def bone_scales(anim: dict) -> dict[str, float]:
+    """Scale the FX sets per transform (m_LocalScale.x), by the transform's name. Creators switch hair styles, ears,
+    tails and glasses by scaling their bone to 0 (FERN: "Hair Short", "Ears Cat")."""
+    return {path.rsplit("/", 1)[-1]: round(float(v), 4) for (path, attr), v in anim.items()
+            if attr == "m_LocalScale.x" and path}
+
+
 class SpecBuilder:
     """Builds specs for automatically generated configs (project_config.py). Keeps the parsed project files, so
     rebuilding after a toggle change (live 3D preview) only re-evaluates the controller."""
@@ -136,6 +224,15 @@ class SpecBuilder:
     def clip(self, g):
         p = self.idx.get(g)
         return Clip.load(p) if p and p.endswith(".anim") else None
+
+    @functools.lru_cache(None)
+    def clip_at(self, path: str):
+        return Clip.load(path) if path and os.path.exists(path) else None
+
+    @functools.lru_cache(None)
+    def params_of(self, path: str) -> list[dict]:
+        from project_config import expression_params  # noqa: PLC0415
+        return expression_params(path)
 
     def yaml(self, path: str) -> dict:
         if path not in self._yaml:
@@ -158,12 +255,25 @@ class SpecBuilder:
 
     def build(self, cfg: dict) -> dict:
         params = expression_defaults(self.yaml(cfg["expressions"])) if cfg.get("expressions") else {}
+        vf = cfg.get("vrcfury") or {}
+        for t in vf.get("toggles", []):
+            params.setdefault(t["param"], t["default"])
         params.update(cfg.get("param_overrides", {}))
-        anim = self.controller(cfg["fx"]).evaluate(params) if cfg.get("fx") else {}
+        fx_params = dict(params, **vrcfury.fx_params(vf, params))
+        # switched in the menu after loading, the one being evaluated (param_last) last
+        last = list(cfg.get("param_last", ()))
+        changed = [k for k in cfg.get("param_overrides", {}) if k not in last] + last
+        anim = self.controller(cfg["fx"]).evaluate(fx_params, changed=changed) if cfg.get("fx") else {}
+        # VRCFury's toggles and controllers are added after the avatar's FX layers and win
+        anim.update(vrcfury.evaluate(vf, params, list(cfg["renderers"]), self.controller, self.clip_at, self.params_of))
         meshes = {}
+        foreign = cfg.get("foreign_paths") or ()
         for mesh, rcfg in cfg["renderers"].items():
-            renderer_anim = {a[len("material."):]: v for (p, a), v in anim.items() if p == mesh and a.startswith("material.")}
-            shapes_by_name = {a[len("blendShape."):]: v for (p, a), v in anim.items() if p == mesh and a.startswith("blendShape.")}
+            alias = blender_alias(mesh, cfg["renderers"])
+            renderer_anim = {a[len("material."):]: v for (p, a), v in anim.items()
+                             if on_mesh_or_alias(p, mesh, alias, foreign) and a.startswith("material.")}
+            shapes_by_name = {a[len("blendShape."):]: v for (p, a), v in anim.items()
+                              if on_mesh_or_alias(p, mesh, alias, foreign) and a.startswith("blendShape.")}
             slots = {}
             for fbx_mat, mat_path in rcfg["materials"].items():
                 removed = is_removed(fbx_mat, os.path.basename(mat_path or "")[:-4], cfg)
@@ -177,16 +287,35 @@ class SpecBuilder:
                 if removed:
                     slots[fbx_mat]["hidden"] = True
             meshes[mesh] = {"slots": slots, "blendshapes_by_index": rcfg.get("blendshapes_by_index", {}),
-                            "blendshapes_by_name": shapes_by_name, "active": mesh_active(anim, mesh)}
-        return {"name": cfg["name"], "fbx": cfg["fbx"], "params": params, "meshes": meshes,
+                            "blendshapes_by_name": shapes_by_name, "active": mesh_active(anim, mesh, foreign, alias)}
+        return {"name": cfg["name"], "fbx": cfg["fbx"], "params": params, "meshes": meshes, "bones": bone_scales(anim),
                 "remove_meshes": cfg.get("remove_meshes", []), "scale": cfg.get("scale", 1.0),
                 # for materials kept from the FBX: find their textures by file name, like Unity does
                 "textures_by_name": self.textures_near(os.path.dirname(cfg["fbx"]))}
 
 
 def build_spec_project(cfg: dict) -> dict:
-    """Build spec from an automatically generated config (project_config.py): paths are already resolved."""
-    return SpecBuilder(cfg["project"]).build(cfg)
+    """Build spec from an automatically generated config (project_config.py): paths are already resolved.
+    With menu entries also the expression table for the in-game menu (task 003)."""
+    builder = SpecBuilder(cfg["project"])
+    spec = builder.build(cfg)
+    if cfg.get("menu") or cfg.get("vrcfury"):
+        spec["expressions"] = expression_table(cfg, builder, spec["params"])
+    return spec
+
+
+def expression_table(cfg: dict, builder: SpecBuilder, params: dict) -> dict:
+    import expressions  # noqa: PLC0415
+    from project_config import avatar_options  # noqa: PLC0415
+    from viewer import viewer_state  # noqa: PLC0415
+    base = dict(cfg.get("param_overrides", {}))
+    try:
+        opts = avatar_options(cfg)
+        return expressions.table(opts["menu"], params, lambda o: viewer_state(builder.build(dict(cfg, param_overrides={**base, **o}, param_last=list(o)))),
+                                 menu_icons=opts.get("menu_icons"))
+    except Exception as e:  # the menu is an extra: the avatar itself must still convert
+        print(f"Expressions not read: {e}")
+        return {"controls": []}
 
 
 def build_spec(cfg: dict, cfg_dir: str) -> dict:

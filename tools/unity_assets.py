@@ -29,6 +29,8 @@ def parse_unity_yaml(text: str) -> dict[int, tuple[int, dict]]:
         doc = yaml.load(body, Loader=_Loader)
         if isinstance(doc, dict) and len(doc) == 1:
             doc = next(iter(doc.values()))
+        if isinstance(doc, dict) and doc.get("m_Name") is not None and not isinstance(doc["m_Name"], str):
+            doc["m_Name"] = str(doc["m_Name"])  # names like "1" or "2.5" arrive as numbers
         out[int(h.group(2))] = (int(h.group(1)), doc or {})
     return out
 
@@ -219,6 +221,15 @@ class Clip:
         for fc in doc.get("m_FloatCurves", []) or []:
             keys = [(float(k["time"]), float(k["value"])) for k in (fc.get("curve", {}) or {}).get("m_Curve", []) or []]
             curves.append(Curve(str(fc.get("path", "")), str(fc.get("attribute", "")), keys))
+        # Transform scale lives in its own list with vector keys; as m_LocalScale.x like Unity's float binding
+        # (hair styles, ears and tails are switched by scaling their bone to 0)
+        for sc in doc.get("m_ScaleCurves", []) or []:
+            keys = []
+            for k in (sc.get("curve", {}) or {}).get("m_Curve", []) or []:
+                v = k.get("value")
+                if isinstance(v, dict) and "x" in v:
+                    keys.append((float(k["time"]), float(v["x"])))
+            curves.append(Curve(str(sc.get("path", "")), "m_LocalScale.x", keys))
         return Clip(doc.get("m_Name", ""), curves)
 
     @staticmethod
@@ -291,7 +302,7 @@ class Controller:
                 v = float(p.get("m_DefaultInt", 0))
             else:
                 v = 1.0 if p.get("m_DefaultBool") else 0.0
-            self.defaults[p.get("m_Name")] = v
+            self.defaults[str(p.get("m_Name"))] = v
 
     def _obj(self, ref):
         if not isinstance(ref, dict):
@@ -333,13 +344,14 @@ class Controller:
         path = self.layer_path(layer, params)
         return path[-1] if path else None
 
-    def layer_path(self, layer: dict, params: dict) -> list[dict]:
-        """States the layer passes through until it settles (last = final state)."""
+    def layer_path(self, layer: dict, params: dict, start: dict | None = None) -> list[dict]:
+        """States the layer passes through until it settles (last = final state). Without start from the entry,
+        with start from that state (a running animator: exit transitions then lead back to the entry)."""
         sm = self._obj(layer.get("m_StateMachine"))
         if not sm:
             return []
         any_trs = [self._obj(r) for r in sm.get("m_AnyStateTransitions", []) or []]
-        state = self._resolve_state(sm, params)
+        state = start if start is not None else self._resolve_state(sm, params)
         path = [state] if state is not None else []
         for _ in range(16):
             nxt = None
@@ -354,6 +366,8 @@ class Controller:
                     tr = self._obj(tref)
                     if tr and self._conds_ok(tr, params):
                         nxt = self._dest(tr, params)
+                        if nxt is None and start is not None and tr.get("m_IsExit"):
+                            nxt = self._resolve_state(sm, params)
                         break
             if nxt is None or nxt is state:
                 break
@@ -402,6 +416,7 @@ class Controller:
         tree = self._obj(motion_ref)
         if not tree:
             return {}
+        # motion time (normalized time of the state) applies to every clip in the tree
         children = tree.get("m_Childs", []) or []
         btype = int(tree.get("m_BlendType", 0))
         result: dict = {}
@@ -409,31 +424,42 @@ class Controller:
             for ch in children:
                 w = params.get(ch.get("m_DirectBlendParameter"), 0.0)
                 if w > 0.5:
-                    result.update(self._motion_values(ch.get("m_Motion"), params, speed, None))
+                    result.update(self._motion_values(ch.get("m_Motion"), params, _child_speed(speed, ch), time_param))
             return result
         if btype == 0 and children:  # 1D: linear between the two neighbours
             v = params.get(tree.get("m_BlendParameter"), 0.0)
             kids = sorted(children, key=lambda ch: float(ch.get("m_Threshold", 0)))
             ths = [float(ch.get("m_Threshold", 0)) for ch in kids]
             if v <= ths[0]:
-                return self._motion_values(kids[0].get("m_Motion"), params, speed, None)
+                return self._motion_values(kids[0].get("m_Motion"), params, _child_speed(speed, kids[0]), time_param)
             if v >= ths[-1]:
-                return self._motion_values(kids[-1].get("m_Motion"), params, speed, None)
+                return self._motion_values(kids[-1].get("m_Motion"), params, _child_speed(speed, kids[-1]), time_param)
             for i in range(len(kids) - 1):
                 if ths[i] <= v <= ths[i + 1]:
                     w = 0.0 if ths[i + 1] == ths[i] else (v - ths[i]) / (ths[i + 1] - ths[i])
-                    a = self._motion_values(kids[i].get("m_Motion"), params, speed, None)
-                    b = self._motion_values(kids[i + 1].get("m_Motion"), params, speed, None)
+                    a = self._motion_values(kids[i].get("m_Motion"), params, _child_speed(speed, kids[i]), time_param)
+                    b = self._motion_values(kids[i + 1].get("m_Motion"), params, _child_speed(speed, kids[i + 1]), time_param)
                     return blend(a, b, w)
         if children:  # 2D etc.: first child
-            return self._motion_values(children[0].get("m_Motion"), params, speed, None)
+            return self._motion_values(children[0].get("m_Motion"), params, _child_speed(speed, children[0]), time_param)
         return result
 
-    def settle(self, overrides: dict | None = None, rounds: int = 8) -> dict:
+    def settle(self, overrides: dict | None = None, rounds: int = 8, changed=None) -> dict:
         """Parameter values after the parameter drivers of all passed states have run (until nothing changes)."""
+        return self._settle(overrides, rounds, changed)[0]
+
+    def _settle(self, overrides: dict | None, rounds: int = 8, changed=None) -> tuple[dict, list | None]:
+        """(params, final state per layer or None = from the entry with these params).
+        Loading runs from the entry and may pass states whose drivers switch menu parameters off (Split: the shirt
+        layer passes "shirt on" with Shirt=0 and its driver sets Hoodie=0). VRChat then restores the saved menu
+        values, so the given values are set again and the running layers continue from their states.
+        changed: parameters the user switched afterwards, in this order (one by one, like clicks in the menu), so
+        switching the shirt on turns the hoodie off instead of the restored hoodie winning."""
+        want = dict(overrides or {})
+        changed = [k for k in dict.fromkeys(changed or ()) if k in want]
         params = dict(self.defaults)
         params.update(VRC_BUILTIN)
-        params.update(overrides or {})
+        params.update(want)
         for _ in range(rounds):
             before = dict(params)
             for layer in self.layers:
@@ -442,18 +468,44 @@ class Controller:
                         self.apply_driver(params, d)
             if params == before:
                 break
-        return params
+        if all(params.get(k) == v for k, v in want.items()):
+            return params, None
+        states = [self.layer_state(layer, params) for layer in self.layers]
+        steps = [{k: v for k, v in want.items() if k not in changed}] + [{k: want[k]} for k in changed]
+        for step in steps:
+            params.update(step)
+            for _ in range(rounds):
+                before = (dict(params), [id(s) for s in states])
+                for i, layer in enumerate(self.layers):
+                    path = self.layer_path(layer, params, start=states[i]) if states[i] is not None else []
+                    for state in path[1:]:
+                        for d in self.drivers(state):
+                            self.apply_driver(params, d)
+                    if path:
+                        states[i] = path[-1]
+                if (params, [id(s) for s in states]) == before:
+                    break
+        return params, states
 
-    def evaluate(self, overrides: dict | None = None) -> dict[tuple[str, str], float]:
-        params = self.settle(overrides)
+    def evaluate(self, overrides: dict | None = None, changed=None) -> dict[tuple[str, str], float]:
+        params, states = self._settle(overrides, changed=changed)
         values: dict[tuple[str, str], float] = {}
-        for layer in self.layers:
-            state = self.layer_state(layer, params)
+        for i, layer in enumerate(self.layers):
+            state = states[i] if states is not None else self.layer_state(layer, params)
             if not state:
                 continue
             tp = state.get("m_TimeParameter") if state.get("m_TimeParameterActive") else None
             values.update(self._motion_values(state.get("m_Motion"), params, float(state.get("m_Speed", 1)), tp))
         return values
+
+
+def _child_speed(speed: float, child: dict) -> float:
+    """Speed of a blend tree child: the state's speed times the child's time scale. Toggle optimizers (A3C) put the
+    same clip in twice, played backwards (time scale -1: stays at the first key = off) and forwards (on)."""
+    try:
+        return speed * float(child.get("m_TimeScale", 1) or 1)
+    except (TypeError, ValueError):
+        return speed
 
 
 def vrc_clamp(value_type: int, v: float) -> float:

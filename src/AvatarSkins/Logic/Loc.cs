@@ -113,10 +113,80 @@ namespace AvatarSkins
             [" Hide cape"] = " Umhang ausblenden",
             ["saved in {0}"] = "gespeichert in {0}",
             ["Reset (config values)"] = "Zurücksetzen (Config-Werte)",
+            // Expressions (in-game menu)
+            ["Expressions"] = "Expressions",
+            ["No own avatar set (OwnAvatar)."] = "Kein eigener Avatar eingestellt (OwnAvatar).",
+            ["Avatar not loaded yet: join a lobby or game."] = "Avatar noch nicht geladen: Lobby oder Spiel betreten.",
+            ["This avatar has no menu. Convert it again with the current converter."] = "Dieser Avatar hat kein Menü. Mit dem aktuellen Konverter neu umwandeln.",
+            ["Reset expressions"] = "Expressions zurücksetzen",
+            ["Open VRM folder"] = "VRM-Ordner öffnen",
+            ["Sync window (status, approvals)"] = "Sync-Fenster (Status, Freigaben)",
+            ["Opens the previous Avatar Skins window. Its functions move into this menu step by step."] = "Öffnet das bisherige Avatar-Skins-Fenster. Seine Funktionen ziehen nach und nach in dieses Menü um.",
+            ["off"] = "aus",
+            ["Back"] = "Zurück",
+            ["Default"] = "Standard",
+            ["More…"] = "Mehr…",
+            ["on"] = "an",
 
             // key labels
             ["Ctrl"] = "Strg",
             ["Shift"] = "Umschalt",
+
+            // own avatar too heavy
+            ["triangles"] = "Dreiecke",
+            ["\"{0}\" has {1} triangles, others only show up to {2}. Reconvert it with fewer triangles."] =
+                "„{0}“ hat {1} Dreiecke, die anderen zeigen höchstens {2}. Mit weniger Dreiecken neu umwandeln.",
+            ["Too many triangles: others only show avatars up to {0}. Reconvert it with fewer triangles (converter: \"Triangles up to\")."] =
+                "Zu viele Dreiecke: Die anderen zeigen Avatare nur bis {0}. Mit weniger Dreiecken neu umwandeln (Konverter: „Dreiecke bis“).",
+            ["Note: {0} triangles, others only show up to {1}."] = "Hinweis: {0} Dreiecke, die anderen zeigen höchstens {1}.",
+
+            // AlwaysShare, friends
+            [" Always share my avatars (I may distribute them)"] = " Meine Avatare immer teilen (ich darf sie verteilen)",
+            [" Approve avatars of Steam friends automatically (host)"] = " Avatare von Steam-Freunden automatisch freigeben (Host)",
+
+            // invite code
+            ["Group server: the token was rejected.\nCopy the current invite code and paste it here."] =
+                "Gruppenserver: Das Token wurde abgelehnt.\nAktuellen Einladungscode kopieren und hier einfügen.",
+            ["No group server set up: avatars load slowly over Steam.\nCopy the invite code (from whoever runs the server) and paste it here."] =
+                "Kein Gruppenserver eingerichtet: Avatare laden langsam über Steam.\nEinladungscode (vom Server-Betreiber) kopieren und hier einfügen.",
+            ["No invite code in the clipboard (it starts with AVS1-)."] = "Kein Einladungscode in der Zwischenablage (er beginnt mit AVS1-).",
+            ["Group server set up: {0}"] = "Gruppenserver eingerichtet: {0}",
+            ["Invite code copied. Send it only privately: it contains the group token."] =
+                "Einladungscode kopiert. Nur privat weitergeben: Er enthält das Gruppen-Token.",
+            ["Paste invite code"] = "Einladungscode einfügen",
+            ["Copy invite code"] = "Einladungscode kopieren",
+
+            // updater
+            ["Avatar Skins {0} is installed at the next game start."] = "Avatar Skins {0} wird beim nächsten Spielstart installiert.",
+            ["Update download failed. Next try at the next game start."] = "Update-Download fehlgeschlagen. Neuer Versuch beim nächsten Spielstart.",
+            ["Update download damaged (checksum). Next try at the next game start."] =
+                "Update-Download beschädigt (Prüfsumme). Neuer Versuch beim nächsten Spielstart.",
+            ["Avatar Skins {0} downloaded. It is installed when you restart the game."] =
+                "Avatar Skins {0} heruntergeladen. Wird beim nächsten Spielstart installiert.",
+            ["Update could not be saved (see log)."] = "Update konnte nicht gespeichert werden (siehe Log).",
+            ["Downloading update … {0} %"] = "Lade Update … {0} %",
+            ["Avatar Skins {0} is available (you have {1})."] = "Avatar Skins {0} ist verfügbar (du hast {1}).",
+            ["Download now? It is installed at the next game start."] = "Jetzt herunterladen? Installiert wird beim nächsten Spielstart.",
+            ["Download"] = "Herunterladen",
+            ["Later"] = "Später",
+            ["Skip this version"] = "Überspringen",
+
+            // performance window
+            ["Mod: {0:0.00} ms per frame"] = "Mod: {0:0.00} ms pro Frame",
+            ["Bottleneck (last {0} s): {1}"] = "Engpass (letzte {0} s): {1}",
+            [" Hide avatars (test)"] = " Avatare ausblenden (Test)",
+            ["Benchmark (about 45 s, keep the scene still)"] = "Benchmark (ca. 45 s, Szene möglichst ruhig)",
+            ["Bounds every frame is on (slow): switch off"] = "Bounds jeden Frame ist an (langsam): ausschalten",
+            [" Shadows"] = " Schatten",
+            ["shared {0}…"] = "geteilt {0}…",
+            ["No avatar files."] = "Keine Avatar-Dateien.",
+            ["Your figure is not known yet (show your avatar once)."] = "Deine Figur ist noch nicht bekannt (eigenen Avatar einmal anzeigen).",
+            ["Clone failed (see log)."] = "Klon fehlgeschlagen (siehe Log).",
+            ["Clones: {0}"] = "Klone: {0}",
+            ["Remove"] = "Entfernen",
+            [" Outline"] = " Umriss",
+            [" Extra lights"] = " Zusatzlichter",
+            ["Benchmark: {0} …"] = "Benchmark: {0} …",
 
             // ServerSource
             ["off (no [Sync] SourceUrl)"] = "aus (kein [Sync] SourceUrl)",

@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- BepInEx 5 preloader patcher: installs a downloaded Avatar Skins update before the plugins load. Patches nothing. -->
+  <PropertyGroup>
+    <TargetFramework>net472</TargetFramework>
+    <AssemblyName>AvatarSkins.Updater</AssemblyName>
+    <RootNamespace>AvatarSkins.Updater</RootNamespace>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <PatcherInstallDir>$(GameDir)/BepInEx/patchers/AvatarSkins</PatcherInstallDir>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
+  </ItemGroup>
+  <ItemGroup>
+    <Reference Include="BepInEx"><HintPath>$(GameDir)/BepInEx/core/BepInEx.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Mono.Cecil"><HintPath>$(GameDir)/BepInEx/core/Mono.Cecil.dll</HintPath><Private>false</Private></Reference>
+  </ItemGroup>
+  <!-- Only the update logic, shared with the plugin and the tests -->
+  <ItemGroup>
+    <Compile Include="../AvatarSkins/Logic/UpdateApply.cs" Link="Logic/UpdateApply.cs" />
+  </ItemGroup>
+  <Target Name="InstallPatcher" DependsOnTargets="Build">
+    <MakeDir Directories="$(PatcherInstallDir)" />
+    <Copy SourceFiles="$(OutputPath)AvatarSkins.Updater.dll" DestinationFolder="$(PatcherInstallDir)" />
+    <Message Importance="high" Text="Installed to $(PatcherInstallDir)" />
+  </Target>
+</Project>

@@ -72,6 +72,7 @@ DE = {
     "Name:": "Name:",
     "Scale:": "Größe:",
     "Textures up to:": "Texturen bis:",
+    "Triangles up to:": "Dreiecke bis:",
     "Toggles from the expressions menu (checked = entry on, as in VRChat)":
         "Umschalter aus dem Expressions-Menü (Haken = Eintrag eingeschaltet, wie in VRChat)",
     "Show all parameters (also without a menu entry)": "Alle Parameter zeigen (auch ohne Menüeintrag)",
@@ -159,6 +160,23 @@ DE = {
     "Full Blender output: {path}": "Vollständige Blender-Ausgabe: {path}",
     "Blender export failed (output above)": "Blender-Export fehlgeschlagen (Ausgabe oben)",
     "Cancelled": "Abgebrochen",
+    # .unitypackage
+    "Needed to open this package in Unity:": "Benötigt, um dieses Paket in Unity zu öffnen:",
+    "at least {v}": "mindestens {v}",
+    "version unknown, the current one should do": "Version unbekannt, die aktuelle sollte passen",
+    "materials locked with {v}": "Materialien gesperrt mit {v}",
+    "nothing found": "nichts gefunden",
+    "{n} script(s) of unknown packages": "{n} Skript(e) aus unbekannten Paketen",
+    "{n} shader(s) not in the package": "{n} Shader nicht im Paket",
+    "{n} prefab(s) not in the package": "{n} Prefab(s) nicht im Paket",
+    "{n} texture(s) not in the package": "{n} Textur(en) nicht im Paket",
+    "Also referenced but missing: ": "Außerdem verwendet, aber nicht enthalten: ",
+    "The converter itself does not need these packages: it reads the settings straight from the files. "
+    "Missing shaders or textures may change the look.":
+        "Der Konverter selbst braucht diese Pakete nicht: Er liest die Einstellungen direkt aus den Dateien. "
+        "Fehlende Shader oder Texturen können das Aussehen verändern.",
+    "Note: changes you made in your own Unity project are not in the package.":
+        "Hinweis: Änderungen aus deinem eigenen Unity-Projekt sind im Paket nicht enthalten.",
     "Step failed ({step}, code {code})": "Schritt fehlgeschlagen ({step}, Code {code})",
 }
 

@@ -13,9 +13,36 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
+from toon_params import MATCAP_BLENDS, matcap_visible
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 STATIC = os.path.join(HERE, "viewer")
 mimetypes.add_type("text/javascript", ".js")
+
+
+def adjust_triple(adj: dict | None) -> list[float]:
+    """Poiyomi colour adjust as [gamma, saturation, brightness] (neutral [1, 0, 0])."""
+    adj = adj or {}
+    return [float(adj.get("gamma", 1.0)), float(adj.get("saturation", 0.0)), float(adj.get("brightness", 0.0))]
+
+
+def toon_runtime(toon: dict) -> dict:
+    """Toon values the menu sets at runtime: RGB mask layers [rgba] and matcaps [rgba, mix] by number, glitter brightness,
+    post processing [hue, saturation, brightness]."""
+    cols = lambda c: [float(x) for x in (list(c) + [1.0])[:4]]
+    rgb = toon.get("rgbMask") or {}
+    res = {"rgbmasks": {str(l["index"]): cols(l.get("color", [1, 1, 1, 1])) for l in rgb.get("layers", [])},
+           # matcap [rgba, (replace, multiply, add, screen)]; invisible ones too (mix 0): FERN "Latex White" colours
+           # the latex matcaps while "Latex Suit" is off
+           "matcaps": {str(m.get("index", i)): [cols(m.get("color", [1, 1, 1, 1])),
+                                                [float(m.get(k, 0.0)) if matcap_visible(m) else 0.0 for k in MATCAP_BLENDS]]
+                       for i, m in enumerate(toon.get("matcap", []))}}
+    if toon.get("glitter"):
+        res["glitter"] = float(toon["glitter"].get("brightness", 0.0))
+    if toon.get("post"):
+        pp = toon["post"]
+        res["post"] = [float(pp.get("hue", 0.0)), float(pp.get("saturation", 1.0)), float(pp.get("brightness", 1.0))]
+    return res
 
 
 def viewer_state(spec: dict) -> dict:
@@ -31,6 +58,14 @@ def viewer_state(spec: dict) -> dict:
                 "uv": int(s.get("discard_uv", 0)),
                 "hue": float(s.get("hue_shift", 0.0)),
                 "color": [float(c) for c in (s.get("color") or [1, 1, 1])[:3]],
+                "adjust": adjust_triple(s.get("color_adjust")),
+                # by Poiyomi number: decal [alpha, rgba, hue], emission [rgb, strength, hue] (menu at runtime)
+                "decals": {str(d.get("index", i)): [float(d.get("alpha", 1.0)), [float(c) for c in d.get("color", [1, 1, 1, 1])],
+                                                    float(d.get("hue", 0.0))] for i, d in enumerate(s.get("decals", []))},
+                "emissions": {str(e.get("index", i)): [[float(c) for c in e.get("color", [1, 1, 1])[:3]], float(e.get("strength", 0.0)),
+                                                       float(e.get("hue", 0.0))]
+                              for i, e in enumerate((s.get("toon") or {}).get("emission", []))},
+                **toon_runtime(s.get("toon") or {}),
             }
         meshes[mesh] = {
             "slots": slots,
@@ -38,7 +73,8 @@ def viewer_state(spec: dict) -> dict:
             "shapesByName": {str(k): float(v) for k, v in m.get("blendshapes_by_name", {}).items()},
         }
     inactive = [mesh for mesh, m in spec.get("meshes", {}).items() if not m.get("active", True)]
-    return {"meshes": meshes, "remove": list(spec.get("remove_meshes", [])) + inactive}
+    return {"meshes": meshes, "remove": list(spec.get("remove_meshes", [])) + inactive,
+            "bones": {str(k): float(v) for k, v in spec.get("bones", {}).items()}}
 
 
 class ViewerServer:

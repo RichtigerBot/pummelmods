@@ -6,6 +6,7 @@ The bone mapping comes from the humanDescription of the Unity FBX meta file.
 from __future__ import annotations
 
 import json
+import os
 import re
 import struct
 import sys
@@ -128,11 +129,77 @@ def encode_image(path: str, max_side: int) -> tuple[bytes, str]:
 _BLENDER_SUFFIX = re.compile(r"\.\d{3}$")
 
 
+_TILE_SUFFIX = re.compile(r"#t\d+_\d+$")
+
+
+def canonical_material(name: str) -> str:
+    """glb material name without Blender's .NNN suffix; a split-off UV tile keeps its "#t<row>_<col>"."""
+    m = _TILE_SUFFIX.search(name)
+    base, tile = (name[:m.start()], m.group(0)) if m else (name, "")
+    return _BLENDER_SUFFIX.sub("", base) + tile
+
+
 def spec_lookup(name: str, by_name: dict):
-    """Value for a glb material name (<Mesh>_<FBX material>), also with Blender's .NNN suffix."""
+    """Value for a glb material name (<Mesh>_<FBX material>), also with Blender's .NNN suffix; split-off UV tiles
+    (…#t<row>_<col>) use the values of their material."""
     if name in by_name:
         return by_name[name]
-    return by_name.get(_BLENDER_SUFFIX.sub("", name))
+    return by_name.get(_TILE_SUFFIX.sub("", canonical_material(name)))
+
+
+ICON_SIDE = 128  # px, radial icons
+
+
+def embed_icons(js: dict, binary: bytes, expr: dict, encode=encode_image) -> bytes:
+    """Menu icons (texture paths from the converter) become images in the glb; in expr the paths are replaced by
+    image indices (-1 / dropped when missing). Same file → same image."""
+    cache: dict[str, int] = {}
+
+    def index_of(path):
+        nonlocal binary
+        if not path:
+            return -1
+        if path not in cache:
+            try:
+                data, mime = encode(path, ICON_SIDE)
+                cache[path], binary = append_image(js, binary, data, mime)
+            except Exception as e:  # noqa: BLE001  unreadable icon: entry without picture
+                print(f"Icon skipped: {path} ({e})")
+                cache[path] = -1
+        return cache[path]
+
+    for c in expr.get("controls", []):
+        c["icon"] = index_of(c.get("icon"))
+        if "option_icons" in c:
+            c["option_icons"] = [index_of(p) for p in c["option_icons"]]
+    icons = {k: index_of(v) for k, v in (expr.get("icons") or {}).items()}
+    expr["icons"] = {k: v for k, v in icons.items() if v >= 0}
+    return binary
+
+
+def add_expressions(js: dict, expr: dict) -> int:
+    """In-game menu (task 003): extras.avatarSkins.expressions, and on each material the slot name it belongs to
+    (extras.avatarSkinsSlot, as used in the effects). Returns the number of menu entries."""
+    controls = expr.get("controls", [])
+    if not controls:
+        return 0
+    out = {"controls": controls}
+    if expr.get("icons"):
+        out["icons"] = expr["icons"]
+    js.setdefault("extras", {}).setdefault("avatarSkins", {})["expressions"] = out
+    mats, meshes = js.get("materials", []), js.get("meshes", [])
+    for node in js.get("nodes", []):
+        if "mesh" not in node:
+            continue
+        prefix = node.get("name", "") + "_"
+        for prim in meshes[node["mesh"]].get("primitives", []):
+            if "material" not in prim:
+                continue
+            m = mats[prim["material"]]
+            name = canonical_material(m.get("name", ""))
+            if name.startswith(prefix):
+                m.setdefault("extras", {})["avatarSkinsSlot"] = name[len(prefix):]
+    return len(controls)
 
 
 def set_alpha_modes(js: dict, spec: dict) -> dict[str, int]:
@@ -176,15 +243,135 @@ def patch_alpha_file(path: str, spec_path: str):
     return counts
 
 
-def add_toon(js: dict, binary: bytes, spec: dict, max_side: int = 512, encode=encode_image) -> tuple[bytes, int]:
+def runtime_slots(expr: dict | None, kind: str) -> set[str]:
+    """<Mesh>_<slot> of the materials whose effects of this kind ("colors", "decals", "emissions", "rgbmasks",
+    "matcaps", "glitter", "post") the menu changes."""
+    out = set()
+    for c in (expr or {}).get("controls", []):
+        for e in c.get("effects", []):
+            for mesh, slots in e.get(kind, {}).items():
+                out.update(f"{mesh}_{slot}" for slot in slots)
+    return out
+
+
+def add_toon(js: dict, binary: bytes, spec: dict, max_side: int = 512, encode=encode_image,
+             expr: dict | None = None) -> tuple[bytes, int]:
     """Attach toon descriptions from the spec to the glb materials (extras.avatarSkinsToon).
-    Material names in the glb: <Mesh>_<FBX material>. Returns (new BIN, number of materials)."""
+    Material names in the glb: <Mesh>_<FBX material>. Dark emissions (strength 0) only stay where the menu
+    turns them up. Returns (new BIN, number of materials)."""
     from toon_params import replace_textures
+    by_name = {f"{mesh}_{slot}": runtime_toon(s["toon"], f"{mesh}_{slot}", expr)
+               for mesh, ms in spec.get("meshes", {}).items() for slot, s in ms.get("slots", {}).items()
+               if s.get("toon") is not None}
+    cache: dict[tuple, int] = {}
+
+    def index_of(path, side=max_side):
+        nonlocal binary
+        if not path:
+            return -1
+        if (path, side) not in cache:
+            try:
+                data, mime = encode(path, side)
+            except Exception as e:  # missing/unreadable texture: effect without texture
+                print(f"Texture skipped: {path} ({e})")
+                cache[(path, side)] = -1
+                return -1
+            cache[(path, side)], binary = append_image(js, binary, data, mime)
+        return cache[(path, side)]
+
+    count = 0
+    for m in js.get("materials", []):
+        toon = spec_lookup(m.get("name", ""), by_name)
+        if toon is None:
+            continue
+        rgb = toon.get("rgbMask")
+        out = replace_textures({k: v for k, v in toon.items() if k != "rgbMask"}, index_of)
+        if rgb:  # colour masks lie in the main texture's UV space: as sharp as the decals
+            out["rgbMask"] = replace_textures(rgb, lambda p: index_of(p, DECAL_SIDE))
+        m.setdefault("extras", {})["avatarSkinsToon"] = out
+        count += 1
+    return binary, count
+
+
+def runtime_toon(toon: dict, name: str, expr: dict | None) -> dict:
+    """Drops what is invisible unless the menu changes it for this material (<Mesh>_<slot>): dark emissions,
+    glitter at brightness 0, matcaps without blend amount, colour mask layers with alpha 0, post processing at its neutral values."""
+    from toon_params import POST_DEFAULT, matcap_visible
+    toon = dict(toon)
+    if name not in runtime_slots(expr, "matcaps") and not all(matcap_visible(m) for m in toon.get("matcap", [])):
+        toon["matcap"] = [m for m in toon["matcap"] if matcap_visible(m)]
+    if name not in runtime_slots(expr, "emissions") and any(e.get("strength", 0) <= 0 for e in toon.get("emission", [])):
+        toon["emission"] = [e for e in toon["emission"] if e.get("strength", 0) > 0]
+    g = toon.get("glitter")
+    if g and g.get("brightness", 0) <= 0 and name not in runtime_slots(expr, "glitter"):
+        del toon["glitter"]
+    rgb = toon.get("rgbMask")
+    if rgb and name not in runtime_slots(expr, "rgbmasks"):
+        layers = [l for l in rgb.get("layers", []) if (l.get("color") or [1, 1, 1, 1])[3] > 0]
+        if layers:
+            toon["rgbMask"] = dict(rgb, layers=layers)
+        else:
+            del toon["rgbMask"]
+    pp = toon.get("post")
+    if pp and name not in runtime_slots(expr, "post") and all(pp.get(k) == v for k, v in POST_DEFAULT.items()):
+        del toon["post"]
+    return toon
+
+
+def set_bone_scales(js: dict, bones: dict) -> list[str]:
+    """Bakes the FX default scale of transforms into the nodes (scale 0 hides hair styles, ears etc. that the
+    menu shows again). Humanoid bones stay. Returns the names of the changed nodes."""
+    human = {b["node"] for b in js.get("extensions", {}).get("VRM", {}).get("humanoid", {}).get("humanBones", [])}
+    done = []
+    for i, n in enumerate(js.get("nodes", [])):
+        v = bones.get(n.get("name"))
+        if v is None or i in human or abs(v - 1.0) <= 1e-3 or n.get("name") in done:
+            continue
+        n["scale"] = [float(v)] * 3
+        n.pop("matrix", None)
+        done.append(n["name"])
+    return done
+
+
+def add_color_defaults(js: dict, spec: dict, expr: dict) -> int:
+    """Materials whose colour the menu changes (effects "colors"): the default hue, tint and colour adjust as
+    extras.avatarSkinsColor, applied by the shader (the export leaves them out of the texture). Returns the count."""
+    from viewer import adjust_triple  # noqa: PLC0415
+    by_name = {}
+    for c in expr.get("controls", []):
+        for e in c.get("effects", []):
+            for mesh, slots in e.get("colors", {}).items():
+                for slot in slots:
+                    s = spec.get("meshes", {}).get(mesh, {}).get("slots", {}).get(slot)
+                    if s is not None:
+                        by_name[f"{mesh}_{slot}"] = s
+    n = 0
+    for m in js.get("materials", []):
+        s = spec_lookup(m.get("name", ""), by_name)
+        if s is None:
+            continue
+        color = list(s.get("color") or [1, 1, 1])
+        m.setdefault("extras", {})["avatarSkinsColor"] = {
+            "hue": round(float(s.get("hue_shift", 0.0)) % 1.0, 4), "tint": [float(x) for x in color[:3]],
+            "adjust": adjust_triple(s.get("color_adjust"))}
+        n += 1
+    return n
+
+
+DECAL_SIDE = 1024  # px, decal textures and masks drawn by the shader
+
+
+def add_runtime_decals(js: dict, binary: bytes, spec: dict, expr: dict, encode=encode_image) -> tuple[bytes, int]:
+    """Materials whose decals the menu changes (effects "decals"): all their decals as extras.avatarSkinsDecals
+    (texture, placement, blend, default colour/fade/hue); the shader draws them, the export does not bake them.
+    Returns (new BIN, number of materials)."""
+    from toon_params import decal_geometry  # noqa: PLC0415
+    names = runtime_slots(expr, "decals")
     by_name = {}
     for mesh, ms in spec.get("meshes", {}).items():
         for slot, s in ms.get("slots", {}).items():
-            if s.get("toon") is not None:
-                by_name[f"{mesh}_{slot}"] = s["toon"]
+            if f"{mesh}_{slot}" in names and s.get("decals"):
+                by_name[f"{mesh}_{slot}"] = s
     cache: dict[str, int] = {}
 
     def index_of(path):
@@ -193,22 +380,33 @@ def add_toon(js: dict, binary: bytes, spec: dict, max_side: int = 512, encode=en
             return -1
         if path not in cache:
             try:
-                data, mime = encode(path, max_side)
-            except Exception as e:  # missing/unreadable texture: effect without texture
-                print(f"Texture skipped: {path} ({e})")
+                data, mime = encode(path, DECAL_SIDE)
+                cache[path], binary = append_image(js, binary, data, mime)
+            except Exception as e:  # noqa: BLE001  missing texture: Unity shows nothing either
+                print(f"Decal texture skipped: {path} ({e})")
                 cache[path] = -1
-                return -1
-            cache[path], binary = append_image(js, binary, data, mime)
         return cache[path]
 
-    count = 0
+    n = 0
     for m in js.get("materials", []):
-        toon = spec_lookup(m.get("name", ""), by_name)
-        if toon is None:
+        s = spec_lookup(m.get("name", ""), by_name)
+        if s is None:
             continue
-        m.setdefault("extras", {})["avatarSkinsToon"] = replace_textures(toon, index_of)
-        count += 1
-    return binary, count
+        decals = []
+        for i, d in enumerate(s["decals"][:4]):
+            tex = index_of(d.get("texture")) if d.get("texture") else -1
+            if d.get("texture") and tex < 0:
+                continue
+            rect, rot = decal_geometry(d)
+            decals.append({"index": int(d.get("index", i)), "tex": tex, "st": [float(x) for x in d.get("st") or [1, 1, 0, 0]],
+                           "rect": rect, "rot": rot, "tiled": bool(d.get("tiled")), "blend": int(d.get("blend", 0)),
+                           "maskChannel": int(d.get("maskChannel", 0)) % 4, "color": [float(x) for x in d.get("color", [1, 1, 1, 1])],
+                           "alpha": float(d.get("alpha", 1.0)), "hue": round(float(d.get("hue", 0.0)) % 1.0, 4)})
+        m.setdefault("extras", {})["avatarSkinsDecals"] = {
+            "mask": index_of(s.get("decal_mask")), "maskST": [float(x) for x in s.get("decal_mask_st") or [1, 1, 0, 0]],
+            "decals": decals}
+        n += 1
+    return binary, n
 
 
 def set_scale(js: dict, scale: float):
@@ -224,13 +422,33 @@ def main(argv):
     with open(src, "rb") as f:
         js, binary = read_glb(f.read())
     missing = add_vrm(js, human, title)
+    expr_path = src + ".expressions.json"
+    expr = None
+    if os.path.exists(expr_path):
+        with open(expr_path, encoding="utf-8") as f:
+            expr = json.load(f)
     if spec_path:
         with open(spec_path, encoding="utf-8") as f:
             spec = json.load(f)
-        binary, n = add_toon(js, binary, spec)
+        binary, n = add_toon(js, binary, spec, expr=expr)
         print(f"Alpha modes: {set_alpha_modes(js, spec)}")
         set_scale(js, spec.get("scale", 1.0))
+        hidden = set_bone_scales(js, spec.get("bones", {}))
+        if hidden:
+            print(f"Bone scales from the FX default: {', '.join(hidden)}")
         print(f"Toon values on {n} materials, images total: {len(js.get('images', []))}")
+    if expr is not None:
+        binary = embed_icons(js, binary, expr)
+        if spec_path:
+            n = add_color_defaults(js, spec, expr)
+            if n:
+                print(f"Colour at runtime: {n} materials")
+            binary, n = add_runtime_decals(js, binary, spec, expr)
+            if n:
+                print(f"Decals at runtime: {n} materials")
+        used = {c.get("icon", -1) for c in expr.get("controls", [])}
+        used |= {i for c in expr.get("controls", []) for i in c.get("option_icons", [])} | set(expr["icons"].values())
+        print(f"Menu entries for the game: {add_expressions(js, expr)} (icons: {len(used - {-1})})")
     with open(dst, "wb") as f:
         f.write(write_glb(js, binary))
     print(f"VRM geschrieben: {dst}, Knochen: {len(human) - len(missing)}" + (f", fehlend: {missing}" if missing else ""))

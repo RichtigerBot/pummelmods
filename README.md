@@ -20,6 +20,7 @@
 ### Highlights
 - 🎭 **Your avatar everywhere:** lobby, board, minigames, ragdoll and result screens. It follows the figure's animations and is scaled to fit automatically.
 - 🔗 **Shared over Steam:** friends with the mod see your avatar without copying files around. The host approves new avatars with one key press.
+- 🎛️ **Expressions in the game:** switch your avatar's VRChat expressions menu while playing: clothes and parts on/off, variants, sliders for blendshapes and colours, makeup, decals and glow. Radial menu like in VRChat (**R** or the right stick), everyone sees the result.
 - ✨ **Toon shader:** rim lights, matcaps, emission, glitter, outlines, normal maps and transparency, taken over from Poiyomi materials. Decals are baked into the textures.
 - 🛠️ **Converter:** pick your VRChat Unity project and avatar in a window, switch toggles (horns, jacket …), see a preview and get a ready-to-use VRM. Runs on Windows, macOS and Linux.
 - 🌍 **English and German:** in-game texts and converter follow your system language.
@@ -29,17 +30,36 @@
 > Unofficial fan mod. Not affiliated with or endorsed by Rebuilt Games. Contains no game files and no avatar models. Only use and share avatars you own and whose licence allows it.
 
 ## Installation (players)
-Download the ZIP from the releases and follow `INSTRUCTIONS.txt` inside (German: `ANLEITUNG.txt`). In short: copy the contents of `Into-the-game-folder` next to `PummelParty.exe`; on Linux/Steam Deck add the launch option `WINEDLLOVERRIDES="winhttp=n,b" %command%`.
+**Windows:** download `AvatarSkins-Installieren.bat` from the latest release and double-click it. It finds the game, installs BepInEx, the mod and the converter (`<game>/AvatarSkins-Converter`), and asks for the group's invite code (optional). Running it again updates everything.
+
+**Manual / Linux / Steam Deck:** download the ZIP from the releases and follow `INSTRUCTIONS.txt` inside (German: `ANLEITUNG.txt`). In short: copy the contents of `Into-the-game-folder` next to `PummelParty.exe`; on Linux/Steam Deck add the launch option `WINEDLLOVERRIDES="winhttp=n,b" %command%`.
+
+**Updates:** at game start the mod looks for a newer release on GitHub and asks (*Download*, *Later*, *Skip this version*). The download is checked against the release's SHA-256 and installed at the next game start by a small preloader patcher (`BepInEx/patchers/AvatarSkins`), because the running plugin cannot be replaced. Only the plugin and patcher files are updated. Off: `[Update] Check = false`.
+
+**Uninstall:** Windows: double-click `AvatarSkins-Deinstallieren.bat` (in the ZIP and on the release page). It removes the mod, the converter, the config and the cache, asks before deleting your own avatar files, and removes BepInEx only if no other mod still uses it. By hand: delete `BepInEx/plugins/AvatarSkins`, `BepInEx/patchers/AvatarSkins`, `AvatarSkins-Converter` and `BepInEx/config/avatarskins.pummelparty.cfg`; see `INSTRUCTIONS.txt` for removing BepInEx.
 
 ## How it works
 - Avatar files live in `BepInEx/data/avatar-skins/`. Your own avatar: `OwnAvatar = Split.vrm` in the config (independent of your player name). For other players a file `<PlayerName>.vrm` applies to that player automatically; alternatively use `Assignment`.
 - The avatar is attached to the player figure and follows its movement (lobby, board, minigames with the normal figure, ragdoll, result screen). Size: automatically so the head sits as high as on the game figure (`FitTo = head|hips`), times the factor from the file and `Scale`.
 - **F8** toggles avatars on and off for you (not saved). **F7** cycles your own avatar through all files in the folder (then the default figure) without restarting; the choice is saved as `OwnAvatar`.
 
+## Expressions in the game
+Avatars converted with 0.8.0 or later carry their VRChat expressions menu. In the game:
+
+- **R** (or the right stick button) opens and closes the radial menu, like in VRChat. Mouse: click an entry, click the centre or right click to go back, Esc closes. Controller: left stick points, A chooses, B goes back. Submenus and the creator's icons are kept.
+- Toggles and choices switch parts, clothes and variants. Sliders (VRChat radial puppets): hold the mouse button on the ring and turn, the mouse wheel changes by 1 %, or turn the left stick.
+- What can be switched: objects and material slots on/off, blendshapes, bone scales, UV tiles, and with the toon shader also colour (hue, tint, saturation, brightness), decals, emission, colour masks (makeup, freckles), matcaps (sclera, stockings, latex), glitter and post processing (grayscale, brightness).
+- Choices are saved per avatar (in `<Avatar>.json` next to the VRM) and synced like the other avatar settings, so the other players see the same state.
+- Entries the game cannot reproduce (gestures, sounds, particles, SPS, some shader effects) are left out; the converter lists them in its log.
+- Older VRM files keep working unchanged, just without the menu. Convert again to get it.
+
+### Mod menu
+With the mod menu (`modmenue.pummelparty`, opens with **F4**) installed, Avatar Skins adds its own page there: *Open VRM folder* (on Linux/Proton in the system file manager), the sync window and all expressions as switches and choices. F4 then opens only the mod menu; an old `StatusKey = F4` is cleared once, the sync window stays reachable from the menu. The radial menu does not react while the mod menu is open.
+
 ## Sharing avatars
-- Players with the mod share their avatars over Steam (a separate channel next to the game). **F6** confirms once per file that you may distribute it.
+- Players with the mod share their avatars over Steam (a separate channel next to the game). With `[Sync] AlwaysShare` (default on, switch in the F4 window) every own avatar is shared; you confirm that you may distribute your avatars. With it off, **F6** confirms once per file.
 - As host you accept new avatars with **F6** and reject them with **Ctrl+F6**, in a prompt at the top centre (buttons or keys). Until approval everyone, the host included, sees the default figure, unless the host turns on the preview (button, or `[Sync] PreviewBeforeApproval = true`).
-- Approved without asking: files that are byte-identical (SHA-256) to one in your own avatar folder (these are not transferred either), and avatars from Steam IDs in `[Sync] TrustedSteamIDs` (the "Trust" switch in the F4 window; Steam IDs on purpose, names can be faked). Size and triangle limits still apply.
+- Approved without asking: files that are byte-identical (SHA-256) to one in your own avatar folder (these are not transferred either), avatars of your Steam friends (`[Sync] ApproveFriends`, default on, switch in the F4 window), and avatars from Steam IDs in `[Sync] TrustedSteamIDs` (the "Trust" switch in the F4 window; Steam IDs on purpose, names can be faked). Size and triangle limits still apply.
 - Downloaded avatars are stored in `data/avatar-skins/cache/<sha256>.vrm`, decisions in `approved.txt` / `rejected.txt`.
 - **F4** opens the status window: players with their mod version, loading progress, approval status (accept/reject as host), who has received your avatar, and sliders for your avatar's settings (written to the JSON below, applied for everyone at once).
 - Setting changes only count in the lobby by default; during a match the state from the match start stays. The host can allow changes during the match (`[Sync] AllowChangesInMatch = true` or the switch in the F4 window); otherwise the sliders are locked during the match.
@@ -48,8 +68,8 @@ Download the ZIP from the releases and follow `INSTRUCTIONS.txt` inside (German:
 ### Faster downloads with a group server (optional)
 Steam P2P manages roughly 0.25 MB/s, so a 20 MB avatar takes over a minute. If someone in the group runs the small file server in `server/`, avatars load from there in seconds:
 
-- Everyone sets `[Sync] SourceUrl` (e.g. `https://avatars.example.org`) and `[Sync] SourceToken` (the group token) in the config.
-- After you confirm sharing (F6), the mod uploads your avatar once. The others load it from the server and fall back to Steam while the server does not have it yet or is unreachable.
+- Everyone needs `[Sync] SourceUrl` (e.g. `https://avatars.example.org`) and `[Sync] SourceToken` (the group token). Easiest: an **invite code** (`AVS1-…`, URL and token in one string). Whoever has the server set up copies it in the F4 window (*Copy invite code*) and sends it privately; the others paste it in the F4 window (*Paste invite code*, from the clipboard) or into the installer. Without a server, a hint in the lobby offers the same button once per game start (`[Sync] ServerHint`).
+- Once your avatar is shared, the mod uploads it once. The others load it from the server and fall back to Steam while the server does not have it yet or is unreachable.
 - Files are addressed by their SHA-256 and checked after download, so the host's approval keeps applying to exactly that file. The server only stores files; approvals stay in the game.
 - The F4 window shows the server state (`on`, last error, token rejected).
 
@@ -75,8 +95,9 @@ All fields are optional; missing ones come from the local config. The values app
 
 | Section | Keys |
 |---|---|
-| `[Avatars]` | `Enabled`, `Language` (auto/en/de), `Folder`, `OwnAvatar`, `Assignment` (e.g. `PlayerOne=Split.vrm; PlayerTwo=Other.vrm`), `Scale`, `FitTo` (head/hips), `HideHat`, `HideCape`, `Shader` (auto/toon/game/Standard), `Glitter`, `Outline`, `Brightness` (0.65), `Shading` (0.35), `ToggleKey` (F8), `CycleKey` (F7) |
-| `[Sync]` | `Enabled`, `MaxMB` (40), `MaxTriangles` (300000), `Shared`, `ApproveKey` (F6), `RejectKey` (Ctrl+F6), `AllowChangesInMatch`, `PreviewBeforeApproval`, `TrustedSteamIDs`, `StatusKey` (F4), `SourceUrl`, `SourceToken` |
+| `[Avatars]` | `Enabled`, `Language` (auto/en/de), `Folder`, `OwnAvatar`, `Assignment` (e.g. `PlayerOne=Split.vrm; PlayerTwo=Other.vrm`), `Scale`, `FitTo` (head/hips), `HideHat`, `HideCape`, `HideExtras`, `Shader` (auto/toon/game/Standard), `Glitter`, `Outline`, `Brightness` (0.65), `Shading` (0.35), `ToggleKey` (F8), `CycleKey` (F7), `RadialKey` (R), `RadialPad` (on), `CastShadows` (on), `ExtraLights` (on), `PreciseBounds` (off) |
+| `[Sync]` | `Enabled`, `MaxMB` (40), `MaxTriangles` (300000), `Shared`, `ApproveKey` (F6), `RejectKey` (Ctrl+F6), `AllowChangesInMatch`, `PreviewBeforeApproval`, `TrustedSteamIDs`, `AlwaysShare` (on), `ApproveFriends` (on), `StatusKey` (F4), `SourceUrl`, `SourceToken`, `ServerHint` (on) |
+| `[Update]` | `Check` (on), `Skip` (version not to ask for again) |
 
 Configs from versions up to 0.4.9 used German key names; they are migrated automatically on first start (`src/AvatarSkins/Logic/ConfigCompat.cs`). Old German fields in the per-avatar JSON files are still read.
 
@@ -85,7 +106,7 @@ Poiyomi is not available in the game. `unity/AvatarSkinsShaders` contains a cust
 
     tools/build_shaders.sh          # UNITY_EXE=… if not in the Unity Hub default path
 
-Result: `out/avatarskins.shaders`; `-t:InstallPlugin` copies it next to the DLL. Without the bundle the mod uses the game figure's shader. The converter writes the effect values from the Poiyomi materials into the VRM (`extras.avatarSkinsToon`) and sets the glTF `alphaMode` from Poiyomi's rendering preset (Cutout → `MASK`, Fade/Transparent/TransClipping → `BLEND`). Normal maps use tangents from screen-space derivatives, so meshes need no tangents.
+Result: `out/avatarskins.shaders`; `-t:InstallPlugin` copies it next to the DLL. Without the bundle the mod uses the game figure's shader. The converter writes the effect values from the Poiyomi materials into the VRM (`extras.avatarSkinsToon`) and sets the glTF `alphaMode` from Poiyomi's rendering preset (Cutout → `MASK`, Fade/Transparent/TransClipping → `BLEND`). Normal maps use tangents from screen-space derivatives, so meshes need no tangents. What the expressions menu changes (colour, decals, emission, colour masks, matcaps, glitter, post processing) is computed in the shader at runtime instead of baked into the textures; with the game shader these parts stay unchanged.
 
 On Arch-based Linux with Unity Hub as Flatpak, the script also needs libssl 1.1 in `~/.local/lib/unity-ssl11` and replaces `Editor/Data/bee_backend` with a wrapper without `--stdin-canary` (see the comments in the script).
 
@@ -105,6 +126,8 @@ Straight from the Unity project folder, no manual work. Platform independent (Py
 - Blender is searched for (Windows: Program Files/Steam; macOS: /Applications; Linux: PATH, Snap, Steam, Flatpak). `--blender` / `BLENDER_EXE` takes precedence; a `blender.exe` on Linux runs via Wine.
 - Needs Python 3.9+ with PyYAML (the converter offers to install it) and tkinter for the window. Language: `--lang en|de` or the selector in the window.
 - It finds the avatar itself (uploaded scene instance before prefabs, nested prefabs and unpacked avatars supported), reads FBX, prefab overrides, materials, FX controller and expression parameters (evaluated like VRChat on load: built-in parameters such as `IsLocal`, parameter drivers, VRChat's value ranges; objects switched off with `m_IsActive` are left out), removes hidden parts, bakes the hue shift, Poiyomi decals (up to 4 per material, UV0) and the alpha map into the textures, takes over Poiyomi values for the toon shader and writes a VRM with humanoid mapping. Renderer-to-mesh assignment is read from Unity's import cache (`Library/`) when present (`tools/unity_library.py`).
+- Triangle budget: heavy avatars are reduced to **280 000 triangles** by default ("Triangles up to" in the window, `--max-triangles N`, `0` = keep all). The largest meshes are decimated first, small ones (eyes, teeth) never, no mesh below a fifth. Reason: other players only show avatars up to `[Sync] MaxTriangles` (300 000); the F4 window warns you when your own avatar is above it.
+- Expressions menu: every control of the avatar's VRChat menu is evaluated for each of its values; what changes is written into the VRM (`extras.avatarSkins.expressions`) with the menu icons. Controls without a visible effect in the game are listed in the log ("Expressions not in the game menu").
 - Environment: `MAXTEX` (default 1024), `DECIMATE` (1.0), `BLENDER_EXE`.
 - **Avatar files are licensed content**: only convert and share avatars you own and whose licence allows it.
 

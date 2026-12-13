@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import difflib
+import functools
 import glob
 import json
 import os
@@ -200,12 +201,24 @@ class Project:
                 res.append({"file": path, "instance": fid, "gameobject": None, "descriptor": inner["descriptor"], "blueprint": bp or inner["blueprint"],
                             "label": name or inner["label"]})
 
-        def rank(c):
-            low = c["file"].lower()
-            demo = any(w in low for w in ("gogo", "demo", "example", "sample"))
-            return (not c["blueprint"].startswith("avtr_"), demo, not low.endswith(".unity"), len(low))
-        res.sort(key=rank)
+        res.sort(key=candidate_rank)
         return res
+
+
+DEMO_WORDS = ("gogo", "goavatr", "go demo", "demo", "example", "sample")
+QUEST_WORDS = ("quest", "android")
+
+
+def candidate_rank(c: dict) -> tuple:
+    """Sort key, best first: no demo avatar of an add-on (GoGo Loco brings uploaded ones, so this beats the
+    blueprint), PC before Quest/Android, uploaded before not uploaded, scene before prefab, short path first."""
+    low = c["file"].replace("\\", "/").lower()
+    i = low.rfind("/assets/")
+    rel = low[i:] if i >= 0 else low  # only inside the project: "Examples/MyProject" must not mark everything as demo
+    both = (c.get("label") or "").lower() + " " + rel
+    demo = any(w in both for w in DEMO_WORDS)
+    quest = any(w in both for w in QUEST_WORDS)
+    return (demo, quest, not (c.get("blueprint") or "").startswith("avtr_"), not low.endswith(".unity"), len(low))
 
 
 class Unpacked:
@@ -234,7 +247,8 @@ class Unpacked:
 
     @staticmethod
     def _hierarchy(docs: dict, root_go: int) -> dict[int, bool]:
-        """GameObject -> active (including parents), for root_go and all descendants."""
+        """GameObject -> active (including parents), for root_go and all descendants. The avatar root itself counts as
+        active: creators often save a scene with one avatar variant switched off, which says nothing about its parts."""
         tr_of_go = {}
         for fid, (cls, d) in docs.items():
             if cls == 4 and isinstance(d, dict):
@@ -245,7 +259,7 @@ class Unpacked:
             go, parent_active = stack.pop()
             if go in res or go not in docs:
                 continue
-            active = parent_active and bool(int(docs[go][1].get("m_IsActive", 1) or 0))
+            active = parent_active and (go == root_go or bool(int(docs[go][1].get("m_IsActive", 1) or 0)))
             res[go] = active
             tr = docs.get(tr_of_go.get(go), (0, {}))[1]
             for ch in tr.get("m_Children") or []:
@@ -324,6 +338,12 @@ def assign_targets(ov: Overrides, slots: dict[str, list[str]], shapes: dict[str,
     return res
 
 
+def mat_file(path: str | None) -> str | None:
+    """Only real .mat files: a slot can point at a material embedded in the FBX (the FBX's guid), which has no
+    material document of its own; then the fallbacks apply (by name, else Blender keeps the FBX material)."""
+    return path if path and path.lower().endswith(".mat") else None
+
+
 def default_materials(project: Project, fbx: str) -> dict[str, str]:
     """FBX material name -> .mat path according to externalObjects of the meta file."""
     import yaml
@@ -352,6 +372,13 @@ def has_avatar_files(root: str) -> bool:
     return any(next(glob.iglob(os.path.join(assets, "**", pat), recursive=True), None) for pat in ("*.prefab", "*.unity"))
 
 
+def filter_candidates(cands: list[dict], avatar: str) -> list[dict]:
+    """Candidates whose name or file contains the text; an exact name comes first ("FERN" before "FERN Winter")."""
+    a = avatar.lower()
+    hits = [c for c in cands if a in (c["label"] + " " + c["file"]).lower()]
+    return [c for c in hits if c["label"].lower() == a] + [c for c in hits if c["label"].lower() != a]
+
+
 def build_config(root: str, avatar: str | int | None = None, name: str | None = None, hide=(), scale=1.0,
                  params=None, log=print) -> dict:
     pr = Project(root)
@@ -359,7 +386,7 @@ def build_config(root: str, avatar: str | int | None = None, name: str | None = 
     if isinstance(avatar, int):
         cands = cands[avatar:avatar + 1] + [c for i, c in enumerate(cands) if i != avatar]  # index from candidates()
     elif avatar:
-        cands = [c for c in cands if avatar.lower() in (c["label"] + " " + c["file"]).lower()]
+        cands = filter_candidates(cands, avatar)
     if not cands:
         if not has_avatar_files(root):
             raise SystemExit(EMPTY_PROJECT)
@@ -423,8 +450,8 @@ def build_config(root: str, avatar: str | int | None = None, name: str | None = 
         mats = ov.materials.get(fid, {}) if fid is not None else {}
         slot_mats = {}
         for i, fbx_name in enumerate(names):
-            p = pr.idx.get(mats.get(i)) if i in mats else None
-            p = p or defaults.get(fbx_name) or by_name.get(norm(fbx_name))
+            p = mat_file(pr.idx.get(mats.get(i)) if i in mats else None)
+            p = p or mat_file(defaults.get(fbx_name)) or by_name.get(norm(fbx_name))
             slot_mats[fbx_name] = p
         renderers[mesh] = {
             "file_id": str(fid) if fid is not None else None,
@@ -437,6 +464,22 @@ def build_config(root: str, avatar: str | int | None = None, name: str | None = 
             if int(l.get("type", -1)) == kind and not int(l.get("isDefault", 0) or 0):
                 return pr.idx.get(ref_guid(l.get("animatorController")))
         return None
+
+    from unity_library import fbx_object_names  # noqa: PLC0415
+    from vrcfury import Walker, collect  # noqa: PLC0415
+    project_root = os.path.dirname(pr.assets)
+    fbx_guid = pr.guid_of(fbx)
+    walker = Walker(pr, functools.lru_cache(None)(lambda g: fbx_object_names(project_root, g)),
+                    {(fbx_guid, fid): mesh for mesh, fid in targets.items()})
+    try:
+        vf = collect(walker, c["file"], c["instance"], c["gameobject"], log)
+    except Exception as e:  # noqa: BLE001  unusual prefab structure: convert without VRCFury
+        log(f"VRCFury not read: {e}")
+        vf = {}
+    # objects from other files (props, toys, accessories): their children may share a name with an avatar mesh
+    foreign = sorted({i["prefix"] for i in walker.fbx_instances if i["fbx"] != fbx and i["prefix"]}
+                     | {r["path"] for r in walker.renderers if r["path"]
+                        and pr.idx.get(ref_guid(r["doc"].get("m_Mesh"))) not in (fbx, None)})
 
     fx = layer(5) if int(desc.get("customizeAnimationLayers", 0) or 0) else None
     exp = pr.idx.get(ref_guid(desc.get("expressionParameters")))
@@ -453,6 +496,8 @@ def build_config(root: str, avatar: str | int | None = None, name: str | None = 
         "scale": scale,
         "param_overrides": params or {},
         "renderers": renderers,
+        "vrcfury": vf,
+        "foreign_paths": foreign,
     }
     log(f"Avatar: {c['label']} ({os.path.relpath(c['file'], pr.assets)}"
         + (f", {c['blueprint']}" if c["blueprint"] else "") + ")")
@@ -471,8 +516,9 @@ MENU_TYPES = {101: "button", 102: "toggle", 103: "submenu", 201: "twoaxis", 202:
 PARAM_TYPES = {0: "int", 1: "float", 2: "bool"}
 
 
-def menu_controls(menu_path: str | None, idx: GuidIndex, prefix="", seen=None) -> list[dict]:
-    """Entries of the expressions menu (recursive): label, parameter, value, kind."""
+def menu_controls(menu_path: str | None, idx: GuidIndex, prefix="", seen=None, icons: dict | None = None) -> list[dict]:
+    """Entries of the expressions menu (recursive): label, parameter, value, kind, icon (texture path or None).
+    icons, if given, gets the icon of each submenu by its label ("Clothes / Upper")."""
     seen = seen if seen is not None else set()
     if not menu_path or menu_path in seen or not os.path.exists(menu_path):
         return []
@@ -491,31 +537,47 @@ def menu_controls(menu_path: str | None, idx: GuidIndex, prefix="", seen=None) -
             label = prefix + (re.sub(r"<[^>]*>", "", str(c.get("name") or "")).strip() or "?")
             kind = MENU_TYPES.get(int(c.get("type", 0) or 0), "")
             param = str((c.get("parameter") or {}).get("name") or "")
+            icon = idx.get(ref_guid(c.get("icon"))) if c.get("icon") else None
             if kind == "submenu":
-                res += menu_controls(idx.get(ref_guid(c.get("subMenu"))), idx, label + " / ", seen)
+                if icons is not None and icon:
+                    icons.setdefault(label, icon)
+                res += menu_controls(idx.get(ref_guid(c.get("subMenu"))), idx, label + " / ", seen, icons)
             if kind == "radial":
                 subs = c.get("subParameters") or []
                 param = str((subs[0] or {}).get("name") or "") if subs and isinstance(subs[0], dict) else param
             if param and kind in ("button", "toggle", "radial"):
-                res.append({"label": label, "param": param, "value": float(c.get("value", 1) or 0), "kind": kind})
+                res.append({"label": label, "param": param, "value": float(c.get("value", 1) or 0), "kind": kind, "icon": icon})
+    return res
+
+
+def expression_params(path: str | None) -> list[dict]:
+    """Parameters of a VRCExpressionParameters asset: name, type, default."""
+    res = []
+    if path and os.path.exists(path):
+        for _, doc in load_unity_yaml(path).values():
+            if isinstance(doc, dict) and isinstance(doc.get("parameters"), list):
+                for p in doc["parameters"]:
+                    if isinstance(p, dict) and p.get("name"):
+                        res.append({"name": str(p["name"]), "type": PARAM_TYPES.get(int(p.get("valueType", 1) or 0), "float"),
+                                    "default": float(p.get("defaultValue", 0) or 0)})
     return res
 
 
 def avatar_options(cfg: dict) -> dict:
     """What can be set when converting: menu entries, expression parameters, materials (parts)."""
-    params = []
-    if cfg.get("expressions") and os.path.exists(cfg["expressions"]):
-        for _, doc in load_unity_yaml(cfg["expressions"]).values():
-            if isinstance(doc, dict) and isinstance(doc.get("parameters"), list):
-                for p in doc["parameters"]:
-                    if isinstance(p, dict) and p.get("name"):
-                        params.append({"name": str(p["name"]), "type": PARAM_TYPES.get(int(p.get("valueType", 1) or 0), "float"),
-                                       "default": float(p.get("defaultValue", 0) or 0)})
-    menu = menu_controls(cfg.get("menu"), GuidIndex(cfg["project"])) if cfg.get("menu") else []
+    from vrcfury import options as vrcfury_options  # noqa: PLC0415
+    params = expression_params(cfg.get("expressions"))
+    idx = GuidIndex(cfg["project"]) if cfg.get("menu") or cfg.get("vrcfury") else None
+    icons: dict = {}
+    menu = menu_controls(cfg.get("menu"), idx, icons=icons) if cfg.get("menu") else []
     known = {p["name"] for p in params}
     menu = [m for m in menu if m["param"] in known]
+    if cfg.get("vrcfury"):
+        vp, vm = vrcfury_options(cfg["vrcfury"], idx, menu_controls, functools.lru_cache(None)(expression_params))
+        params += [p for p in vp if p["name"] not in known and not known.add(p["name"])]
+        menu += vm
     mats = sorted({m for r in cfg.get("renderers", {}).values() for m in r.get("materials", {})}, key=str.lower)
-    return {"params": params, "menu": menu, "materials": mats}
+    return {"params": params, "menu": menu, "materials": mats, "menu_icons": icons}
 
 
 def main(argv):
