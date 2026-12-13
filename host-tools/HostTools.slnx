@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="src/HostTools/HostTools.csproj" />
+  <Project Path="tests/HostTools.Tests/HostTools.Tests.csproj" />
+</Solution>
