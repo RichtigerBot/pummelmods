@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="src/ModMenue/ModMenue.csproj" />
+  <Project Path="tests/ModMenue.Tests/ModMenue.Tests.csproj" />
+</Solution>
