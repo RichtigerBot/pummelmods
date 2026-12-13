@@ -71,7 +71,7 @@ namespace AvatarSkins
 
         // "arrived" confirmations, status window, hints
         internal static ConfigEntry<KeyboardShortcut> PanelKey;
-        internal static ConfigEntry<bool> LiveCfg, PreviewCfg;
+        internal static ConfigEntry<bool> LiveCfg, PreviewCfg, AlwaysShareCfg, ApproveFriendsCfg, ServerHintCfg;
         internal static ConfigEntry<string> TrustedCfg;
         /// <summary>Checksum → file in your own avatar folder (same bytes = no transfer, auto-approved as host).</summary>
         private Dictionary<string, string> _localBySha = new Dictionary<string, string>();
@@ -89,6 +89,9 @@ namespace AvatarSkins
         private readonly HashSet<ulong> _absentLogged = new HashSet<ulong>();
         private bool _steamMissing, _panel, _wasInGame;
         private string _hint;
+        /// <summary>Current hint is about the group server: offer to paste an invite code.</summary>
+        private bool _hintServer, _serverHintShown;
+        private string _inviteMsg;
         private Rect _panelRect = new Rect(40, 40, 560, 680);
         private Vector2 _scroll;
         private AvatarSettings _edit;
@@ -101,6 +104,9 @@ namespace AvatarSkins
         // own avatar
         private string _ownPath, _ownSha;
         private long _ownSize;
+        private int _ownTriangles;
+        /// <summary>Above your own [Sync] MaxTriangles: the others (same default limit) do not show it.</summary>
+        private bool OwnTooHeavy => _ownSha != null && _ownTriangles > MaxTriangles.Value;
         private DateTime _ownStamp;
         private byte[] _ownBytes;
         private string _ownSettings = "";
@@ -150,6 +156,10 @@ namespace AvatarSkins
                 "Off = the state at match start applies, changes only count in the lobby.");
             PreviewCfg = B("PreviewBeforeApproval", false,
                 "Host only: show new avatars already before approval. Off = default figure until you accept (preview button available).");
+            AlwaysShareCfg = B("AlwaysShare", true,
+                "Share every own avatar without asking (you confirm that you may distribute your avatars). Off = confirm each one with the approve key.");
+            ApproveFriendsCfg = B("ApproveFriends", true,
+                "Host only: avatars of your Steam friends are approved without asking. Limits still apply.");
             TrustedCfg = B("TrustedSteamIDs", "",
                 "Host only: Steam IDs (64 bit, comma separated) whose avatars are approved without asking. Limits still apply.");
             PanelKey = B("StatusKey", new KeyboardShortcut(KeyCode.F4),
@@ -159,6 +169,8 @@ namespace AvatarSkins
                 "than over Steam. Empty = Steam only.");
             SourceTokenCfg = B("SourceToken", "",
                 "Group token for SourceUrl (from whoever runs the server). Keep it within the group.");
+            ServerHintCfg = B("ServerHint", true,
+                "Hint in the lobby when no group server is set up or the token was rejected (once per game start).");
         }
 
         private void Start()
@@ -215,17 +227,45 @@ namespace AvatarSkins
             return false;
         }
 
+        /// <summary>The mod menu (modmenue.pummelparty) opens with F4; then F4 no longer opens this window too.
+        /// The window stays reachable from the mod menu (Avatar Skins page) and with another StatusKey.</summary>
+        internal static bool ModMenuLoaded => BepInEx.Bootstrap.Chainloader.PluginInfos.ContainsKey("modmenue.pummelparty");
+
+        internal static bool PanelKeyTakenByModMenu =>
+            FolderLink.StatusKeyClashes(PanelKey.Value.MainKey.ToString(), PanelKey.Value.Modifiers.Any(), ModMenuLoaded);
+
+        private bool _statusKeyChecked;
+
+        /// <summary>Once per start (all plugins are loaded by then): with the mod menu, StatusKey = F4 is cleared,
+        /// otherwise the menu shows F4 as bound twice. The window stays reachable from the mod menu.</summary>
+        private void ClearClashingStatusKey()
+        {
+            _statusKeyChecked = true;
+            if (!PanelKeyTakenByModMenu)
+                return;
+            PanelKey.Value = KeyboardShortcut.Empty;
+            Plugin.Log.LogInfo("StatusKey F4 cleared: the mod menu opens with F4. The sync window is in the mod menu (Avatar Skins).");
+        }
+
+        internal static void TogglePanel()
+        {
+            if (Instance == null)
+                return;
+            Instance._panel = !Instance._panel;
+            if (Instance._panel) { Instance._hint = null; Instance._hintServer = false; }
+        }
+
         // ------------------------------------------------------------------ Main loop
 
         private void Update()
         {
             try
             {
-                if (PanelKey.Value.IsDown())
-                {
-                    _panel = !_panel;
-                    if (_panel) _hint = null;
-                }
+                if (!_statusKeyChecked)
+                    ClearClashingStatusKey();
+                FolderOpener.Tick();
+                if (PanelKey.Value.IsDown() && !PanelKeyTakenByModMenu)
+                    TogglePanel();
                 UpdateCursor();
                 if (_steamMissing)
                     return;
@@ -262,6 +302,8 @@ namespace AvatarSkins
                 _memberDataSent = _approvedSent = null;
                 _lobby = lobby;
             }
+            if (inLobby && !_serverHintShown)
+                ServerHint();
             if (inLobby != _inLobby)
             {
                 if (!inLobby)
@@ -353,11 +395,18 @@ namespace AvatarSkins
             using (var sha = SHA256.Create())
             using (var f = File.OpenRead(path))
                 _ownSha = SyncProtocol.Hex(sha.ComputeHash(f));
-            Log($"own avatar {file}: {_ownSize / 1024} KB, {_ownSha.Substring(0, 12)}…" +
-                (_ownSize > MaxBytes ? $" (larger than MaxMB {MaxMB.Value}, not shared)" : ""));
+            try
+            {
+                using (var f = File.OpenRead(path))
+                    _ownTriangles = Glb.TriangleCount(Glb.ReadJson(f));
+            }
+            catch (Exception) { _ownTriangles = 0; }
+            Log($"own avatar {file}: {_ownSize / 1024} KB, {_ownTriangles} triangles, {_ownSha.Substring(0, 12)}…" +
+                (_ownSize > MaxBytes ? $" (larger than MaxMB {MaxMB.Value}, not shared)" : "") +
+                (OwnTooHeavy ? $" (more than MaxTriangles {MaxTriangles.Value}: other players do not see it; reconvert with fewer triangles)" : ""));
         }
 
-        private bool OwnConfirmed => _ownSha != null && SharedSet().Contains(_ownSha);
+        private bool OwnConfirmed => SyncRules.OwnConfirmed(_ownSha, AlwaysShareCfg.Value, SharedSet());
         private bool OwnShared => OwnConfirmed && _ownSize <= MaxBytes;
 
         private static HashSet<string> SharedSet() => SyncProtocol.DecodeApproved(SharedCfg.Value);
@@ -419,7 +468,7 @@ namespace AvatarSkins
             return changed;
         }
 
-        /// <summary>Host: identical file in your own folder or trusted Steam ID → approve without asking.</summary>
+        /// <summary>Host: identical file in your own folder, trusted Steam ID or Steam friend → approve without asking.</summary>
         private bool AutoApprove()
         {
             bool changed = false;
@@ -429,7 +478,8 @@ namespace AvatarSkins
                 var m = kv.Value;
                 if (m.Sha.Length == 0 || _approved.Contains(m.Sha) || _rejected.Contains(m.Sha) || m.Size > MaxBytes)
                     continue;
-                string why = _localBySha.ContainsKey(m.Sha) ? "identical file in your folder" : trusted.Contains(kv.Key) ? "trusted Steam ID" : null;
+                string why = SyncRules.AutoApproveReason(_localBySha.ContainsKey(m.Sha), trusted.Contains(kv.Key),
+                                                         ApproveFriendsCfg.Value && IsFriend(kv.Key));
                 if (why == null)
                     continue;
                 _approved.Add(m.Sha);
@@ -786,9 +836,9 @@ namespace AvatarSkins
                     }
                     break;
                 case SyncProtocol.Kind.Missing:
-                    if (_downloads.TryGetValue(sha, out var dm) && dm.Source == from)
+                    if (_downloads.TryGetValue(sha, out var dm) && dm.Source == from && dm.OwnerMissing(Time.unscaledTime))
                     {
-                        Log($"player no longer offers {sha.Substring(0, 12)}…");
+                        Log($"player no longer offers {sha.Substring(0, 12)}… ({dm.Received}/{dm.Total} chunks)");
                         Abort(sha);
                     }
                     break;
@@ -804,6 +854,12 @@ namespace AvatarSkins
 
         private static string Label(KeyboardShortcut k)
             => SyncRules.KeyLabel(k.MainKey.ToString(), k.Modifiers.Select(x => x.ToString()));
+
+        private static bool IsFriend(ulong id)
+        {
+            try { return id != 0 && SteamFriends.HasFriend(new CSteamID(id), EFriendFlags.k_EFriendFlagImmediate); }
+            catch (Exception) { return false; }
+        }
 
         private bool IsTrusted(ulong id) => id != 0 && SyncRules.ParseSteamIds(TrustedCfg.Value).Contains(id);
 
@@ -825,6 +881,47 @@ namespace AvatarSkins
             if (!_previewing.Remove(m.Sha))
                 _previewing.Add(m.Sha);
             Patches.RefreshAll();
+        }
+
+        /// <summary>Once per game start in the lobby: no group server or token rejected → hint with "paste invite code".</summary>
+        private void ServerHint()
+        {
+            var srv = Server;
+            if (srv.Enabled || !ServerHintCfg.Value || _hint != null)
+                return;
+            _serverHintShown = true;
+            _hintServer = true;
+            _hint = srv.TokenRejected
+                ? Loc.T("Group server: the token was rejected.\nCopy the current invite code and paste it here.")
+                : Loc.T("No group server set up: avatars load slowly over Steam.\nCopy the invite code (from whoever runs the server) and paste it here.");
+            Log("server hint: " + srv.State());
+        }
+
+        /// <summary>Invite code from the clipboard → [Sync] SourceUrl/SourceToken.</summary>
+        private bool PasteInvite()
+        {
+            string clip = GUIUtility.systemCopyBuffer;
+            if (!InviteCode.TryDecode(clip, out var url, out var token))
+            {
+                _inviteMsg = Loc.T("No invite code in the clipboard (it starts with AVS1-).");
+                return false;
+            }
+            SourceUrlCfg.Value = url;
+            SourceTokenCfg.Value = token; // BepInEx saves the config right away; Server is recreated
+            _inviteMsg = Loc.F("Group server set up: {0}", url);
+            Log("invite code applied: " + url);
+            _nextTick = 0;
+            return true;
+        }
+
+        private void CopyInvite()
+        {
+            string code = InviteCode.Encode(SourceUrlCfg.Value, SourceTokenCfg.Value);
+            if (code == null)
+                return;
+            GUIUtility.systemCopyBuffer = code;
+            _inviteMsg = Loc.T("Invite code copied. Send it only privately: it contains the group token.");
+            Log("invite code copied");
         }
 
         private bool NeedsOwnConfirm => _inLobby && _ownSha != null && !OwnConfirmed && _ownSize <= MaxBytes;
@@ -879,6 +976,8 @@ namespace AvatarSkins
                 lines.Add(Loc.F("Sharing \"{0}\" is not confirmed ({1} in the lobby).", name, Label(ApproveKey.Value)));
             else if (_ownSize > MaxBytes)
                 lines.Add(Loc.F("\"{0}\" is larger than {1} MB and is not shared.", name, MaxMB.Value));
+            else if (OwnTooHeavy)
+                lines.Add(Loc.F("\"{0}\" has {1} triangles, others only show up to {2}. Reconvert it with fewer triangles.", name, _ownTriangles, MaxTriangles.Value));
             else
             {
                 var missing = SyncRules.MissingAt(_members.Select(kv => new KeyValuePair<string, bool>(kv.Value.Name,
@@ -894,6 +993,7 @@ namespace AvatarSkins
             if (lines.Count == 0)
                 return;
             _hint = Loc.T("Your avatar is not visible to everyone:") + "\n" + string.Join("\n", lines);
+            _hintServer = false;
             Log("start hint: " + string.Join(" | ", lines));
         }
 
@@ -930,8 +1030,14 @@ namespace AvatarSkins
                 GUILayout.Label(_hint, new GUIStyle(GUI.skin.label) { fontSize = 17, wordWrap = true });
                 GUILayout.FlexibleSpace();
                 GUILayout.BeginHorizontal();
-                if (GUILayout.Button(Loc.T("OK"), GUILayout.Height(28))) _hint = null;
-                if (!_steamMissing && GUILayout.Button(Loc.T("Show status"), GUILayout.Height(28))) { _hint = null; _panel = true; }
+                if (_hintServer && GUILayout.Button(Loc.T("Paste invite code"), GUILayout.Height(28)))
+                {
+                    bool ok = PasteInvite();
+                    _hint = _inviteMsg;
+                    _hintServer = !ok;
+                }
+                if (GUILayout.Button(Loc.T("OK"), GUILayout.Height(28))) { _hint = null; _hintServer = false; }
+                if (!_steamMissing && GUILayout.Button(Loc.T("Show status"), GUILayout.Height(28))) { _hint = null; _hintServer = false; _panel = true; }
                 GUILayout.EndHorizontal();
                 GUILayout.EndArea();
             }
@@ -945,7 +1051,8 @@ namespace AvatarSkins
             string text = null;
             if (NeedsOwnConfirm)
                 text = Loc.F("Share your avatar \"{0}\" with the group?\n{1}: Yes – you confirm that you may distribute it.",
-                             Path.GetFileNameWithoutExtension(_ownPath), Label(ApproveKey.Value));
+                             Path.GetFileNameWithoutExtension(_ownPath), Label(ApproveKey.Value)) +
+                       (OwnTooHeavy ? "\n" + Loc.F("Note: {0} triangles, others only show up to {1}.", _ownTriangles, MaxTriangles.Value) : "");
             else
             {
                 if (_http.Count > 0)
@@ -1011,6 +1118,8 @@ namespace AvatarSkins
                 {
                     bool v = GUILayout.Toggle(LiveCfg.Value, Loc.T(" Allow changes during the match (host)"));
                     if (v != LiveCfg.Value) { LiveCfg.Value = v; _nextTick = 0; }
+                    bool f = GUILayout.Toggle(ApproveFriendsCfg.Value, Loc.T(" Approve avatars of Steam friends automatically (host)"));
+                    if (f != ApproveFriendsCfg.Value) { ApproveFriendsCfg.Value = f; _nextTick = 0; }
                 }
                 else
                     GUILayout.Label(Loc.F("Changes during the match: {0} (set by the host)", Loc.T(_liveAllowed ? "allowed" : "only in the lobby")));
@@ -1018,11 +1127,16 @@ namespace AvatarSkins
                 // own avatar
                 GUILayout.Space(6);
                 GUILayout.Label(Loc.T("Your avatar"), bold);
+                bool always = GUILayout.Toggle(AlwaysShareCfg.Value, Loc.T(" Always share my avatars (I may distribute them)"));
+                if (always != AlwaysShareCfg.Value) { AlwaysShareCfg.Value = always; _nextTick = 0; Log("always share: " + (always ? "on" : "off")); }
                 if (_ownPath == null)
                     GUILayout.Label(Loc.T("none selected (F7 or [Avatars] OwnAvatar)"));
                 else
                 {
-                    GUILayout.Label($"{Path.GetFileName(_ownPath)} – {_ownSize / 1048576.0:0.0} MB – {_ownSha.Substring(0, 12)}…");
+                    GUILayout.Label($"{Path.GetFileName(_ownPath)} – {_ownSize / 1048576.0:0.0} MB – {_ownTriangles:N0} " + Loc.T("triangles") + $" – {_ownSha.Substring(0, 12)}…");
+                    if (OwnTooHeavy)
+                        GUILayout.Label(Loc.F("Too many triangles: others only show avatars up to {0}. Reconvert it with fewer triangles (converter: \"Triangles up to\").", MaxTriangles.Value),
+                                        new GUIStyle(GUI.skin.label) { wordWrap = true, normal = { textColor = new Color(1f, 0.6f, 0.3f) } });
                     if (_ownSize > MaxBytes)
                         GUILayout.Label(Loc.F("larger than {0} MB, not shared", MaxMB.Value));
                     else if (!OwnConfirmed)
@@ -1043,6 +1157,12 @@ namespace AvatarSkins
                     }
                 }
                 GUILayout.Label(Loc.F("Server: {0}", Server.State()));
+                GUILayout.BeginHorizontal();
+                if (GUILayout.Button(Loc.T("Paste invite code"))) PasteInvite();
+                if (Server.BaseUrl != null && Server.Token.Length > 0 && GUILayout.Button(Loc.T("Copy invite code"))) CopyInvite();
+                GUILayout.EndHorizontal();
+                if (_inviteMsg != null)
+                    GUILayout.Label(_inviteMsg, new GUIStyle(GUI.skin.label) { wordWrap = true });
 
                 // players
                 GUILayout.Space(6);

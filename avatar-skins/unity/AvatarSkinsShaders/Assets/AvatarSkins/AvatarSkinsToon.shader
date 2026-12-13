@@ -1,5 +1,6 @@
 // Toon shader for avatar-skins (built-in render pipeline, Unity 2021.3).
-// Reproduces part of Poiyomi: flat lighting, 2 rim lights, 4 matcaps, 2 emissions, glitter, outline.
+// Reproduces part of Poiyomi: shading per lighting mode, 2 rim lights, 4 matcaps, 2 emissions, glitter, outline,
+// RGBA colour masks, decals and part of the post processing.
 // The mod sets the values from extras.avatarSkinsToon of the VRM file.
 Shader "AvatarSkins/Toon"
 {
@@ -8,6 +9,68 @@ Shader "AvatarSkins/Toon"
         _MainTex ("Texture", 2D) = "white" {}
         _Color ("Color", Color) = (1,1,1,1)
         _Cutoff ("Alpha Cutoff (0 = off)", Range(0,1)) = 0
+        // Main colour at runtime (menu, task 003): hue shift 0–1, tint, adjust = (gamma, saturation, brightness, on)
+        _ASHue ("Hue Shift", Float) = 0
+        _ASTint ("Tint", Color) = (1,1,1,1)
+        _ASAdjust ("Adjust (gamma, saturation, brightness, on)", Vector) = (1,0,0,0)
+        // Decals drawn at runtime (menu fades and colours them); the export bakes the others
+        _ASDecal0Tex ("Decal 0", 2D) = "white" {}
+        _ASDecal0Color ("Decal 0 Color", Color) = (1,1,1,1)
+        _ASDecal0ST ("Decal 0 Texture ST", Vector) = (1,1,0,0)
+        _ASDecal0Rect ("Decal 0 Rect (lo uv, hi uv)", Vector) = (0,0,1,1)
+        _ASDecal0Rot ("Decal 0 Rotation (centre uv, cos, sin)", Vector) = (0.5,0.5,1,0)
+        _ASDecal0Params ("Decal 0 (alpha, blend, hue, on)", Vector) = (1,0,0,0)
+        _ASDecal0Params2 ("Decal 0 (tiled, mask channel, -, -)", Vector) = (0,0,0,0)
+        _ASDecal1Tex ("Decal 1", 2D) = "white" {}
+        _ASDecal1Color ("Decal 1 Color", Color) = (1,1,1,1)
+        _ASDecal1ST ("Decal 1 Texture ST", Vector) = (1,1,0,0)
+        _ASDecal1Rect ("Decal 1 Rect (lo uv, hi uv)", Vector) = (0,0,1,1)
+        _ASDecal1Rot ("Decal 1 Rotation (centre uv, cos, sin)", Vector) = (0.5,0.5,1,0)
+        _ASDecal1Params ("Decal 1 (alpha, blend, hue, on)", Vector) = (1,0,0,0)
+        _ASDecal1Params2 ("Decal 1 (tiled, mask channel, -, -)", Vector) = (0,0,0,0)
+        _ASDecal2Tex ("Decal 2", 2D) = "white" {}
+        _ASDecal2Color ("Decal 2 Color", Color) = (1,1,1,1)
+        _ASDecal2ST ("Decal 2 Texture ST", Vector) = (1,1,0,0)
+        _ASDecal2Rect ("Decal 2 Rect (lo uv, hi uv)", Vector) = (0,0,1,1)
+        _ASDecal2Rot ("Decal 2 Rotation (centre uv, cos, sin)", Vector) = (0.5,0.5,1,0)
+        _ASDecal2Params ("Decal 2 (alpha, blend, hue, on)", Vector) = (1,0,0,0)
+        _ASDecal2Params2 ("Decal 2 (tiled, mask channel, -, -)", Vector) = (0,0,0,0)
+        _ASDecal3Tex ("Decal 3", 2D) = "white" {}
+        _ASDecal3Color ("Decal 3 Color", Color) = (1,1,1,1)
+        _ASDecal3ST ("Decal 3 Texture ST", Vector) = (1,1,0,0)
+        _ASDecal3Rect ("Decal 3 Rect (lo uv, hi uv)", Vector) = (0,0,1,1)
+        _ASDecal3Rot ("Decal 3 Rotation (centre uv, cos, sin)", Vector) = (0.5,0.5,1,0)
+        _ASDecal3Params ("Decal 3 (alpha, blend, hue, on)", Vector) = (1,0,0,0)
+        _ASDecal3Params2 ("Decal 3 (tiled, mask channel, -, -)", Vector) = (0,0,0,0)
+        // Poiyomi numbers of the shader's decal slots 0–3, emission slots 0–1 and matcap slots 0–3 (-1 = empty), for the menu
+        _ASDecalIndex ("Decal Numbers", Vector) = (-1,-1,-1,-1)
+        _ASEmIndex ("Emission Numbers", Vector) = (-1,-1,-1,-1)
+        _ASMatcapIndex ("Matcap Numbers", Vector) = (-1,-1,-1,-1)
+        // RGBA colour masks (Poiyomi "RGBA Color Masking"), layer 0–3 = red … alpha: colour × texture blended onto the
+        // main colour where the layer's mask channel is set. Params = (on, blend mode, mask channel, -)
+        _ASRgbMask ("Colour Mask", 2D) = "white" {}
+        _ASRgbMaskST ("Colour Mask ST", Vector) = (1,1,0,0)
+        _ASRgb0Tex ("Colour Layer 0", 2D) = "white" {}
+        _ASRgb0Color ("Colour Layer 0 Color", Color) = (1,1,1,1)
+        _ASRgb0ST ("Colour Layer 0 ST", Vector) = (1,1,0,0)
+        _ASRgb0Params ("Colour Layer 0 (on, blend, channel, -)", Vector) = (0,0,0,0)
+        _ASRgb1Tex ("Colour Layer 1", 2D) = "white" {}
+        _ASRgb1Color ("Colour Layer 1 Color", Color) = (1,1,1,1)
+        _ASRgb1ST ("Colour Layer 1 ST", Vector) = (1,1,0,0)
+        _ASRgb1Params ("Colour Layer 1 (on, blend, channel, -)", Vector) = (0,0,0,0)
+        _ASRgb2Tex ("Colour Layer 2", 2D) = "white" {}
+        _ASRgb2Color ("Colour Layer 2 Color", Color) = (1,1,1,1)
+        _ASRgb2ST ("Colour Layer 2 ST", Vector) = (1,1,0,0)
+        _ASRgb2Params ("Colour Layer 2 (on, blend, channel, -)", Vector) = (0,0,0,0)
+        _ASRgb3Tex ("Colour Layer 3", 2D) = "white" {}
+        _ASRgb3Color ("Colour Layer 3 Color", Color) = (1,1,1,1)
+        _ASRgb3ST ("Colour Layer 3 ST", Vector) = (1,1,0,0)
+        _ASRgb3Params ("Colour Layer 3 (on, blend, channel, -)", Vector) = (0,0,0,0)
+        // Post processing (Poiyomi): tint, then (hue, saturation, brightness, on) on the final colour
+        _ASPostTint ("Post Tint", Color) = (1,1,1,1)
+        _ASPost ("Post (hue, saturation, brightness, on)", Vector) = (0,1,1,0)
+        _ASDecalMask ("Decal Mask", 2D) = "white" {}
+        _ASDecalMaskST ("Decal Mask ST", Vector) = (1,1,0,0)
         [Enum(UnityEngine.Rendering.CullMode)] _Cull ("Cull", Float) = 2
         [Enum(UnityEngine.Rendering.BlendMode)] _SrcBlend ("Src Blend", Float) = 1
         [Enum(UnityEngine.Rendering.BlendMode)] _DstBlend ("Dst Blend", Float) = 0
@@ -15,12 +78,19 @@ Shader "AvatarSkins/Toon"
         _LightCap ("Light Cap", Float) = 1
         _MinLight ("Min Light", Float) = 0.1
 
+        // Shading: kind 0 = flat (global shading setting), 1 = toon (colour, border, blur), 2 = ramp texture, 3 = lambert.
+        // Params = (strength, border, blur, ramp offset or lambert wrap)
+        _LightKind ("Shading Kind", Float) = 0
+        _ShadowParams ("Shading", Vector) = (1,0.5,0.1,0)
+        _ShadowColor ("Shadow Color", Color) = (0.7,0.75,0.85,1)
+        _ShadowRamp ("Shadow Ramp", 2D) = "white" {}
+
         // Normal map (tangent space, OpenGL convention); _BumpScale 0 = off. Tangents come from screen-space derivatives.
         _BumpMap ("Normal Map", 2D) = "bump" {}
         _BumpScale ("Normal Strength", Float) = 0
         _BumpST ("Normal Tiling/Offset", Vector) = (1,1,0,0)
 
-        // Rim: Params = (width, sharpness, brightness, exponent), Params2 = (base colour, strength, on, light)
+        // Rim: Params = (width, sharpness, brightness, exponent), Params2 = (base colour, strength, 1 + blend mode or 0 = off, light)
         _Rim0Color ("Rim 0 Color", Color) = (1,1,1,1)
         _Rim0Params ("Rim 0", Vector) = (0.8,0.25,1,1)
         _Rim0Params2 ("Rim 0 b", Vector) = (0,1,0,1)
@@ -92,6 +162,10 @@ Shader "AvatarSkins/Toon"
     float4 _MainTex_ST;
     fixed4 _Color;
     float _Cutoff, _LightCap, _MinLight;
+    float _LightKind;
+    float4 _ShadowParams;
+    fixed4 _ShadowColor;
+    UNITY_DECLARE_TEX2D_NOSAMPLER(_ShadowRamp);
 
     float3 HueShift(float3 c, float shift)
     {
@@ -128,20 +202,157 @@ Shader "AvatarSkins/Toon"
     #endif
     }
 
+    float _ASHue;
+    fixed4 _ASTint;
+    float4 _ASAdjust;
+
+    // Main texture colour like Poiyomi: hue shift, tint, then colour adjust in linear space (gamma, saturation
+    // towards luma, brightness). Same order as the converter's bake (blender_export.hue_rotate).
+    float3 MainColor(float3 rgb)
+    {
+        if (_ASAdjust.w < 0.5) return rgb;
+        rgb = HueShift(rgb, _ASHue) * _ASTint.rgb;
+        float3 lin = Lin(saturate(rgb));
+        lin = pow(max(lin, 0), _ASAdjust.x);
+        float luma = dot(lin, float3(0.3, 0.59, 0.11));
+        lin = lerp(lin, luma.xxx, -_ASAdjust.y);
+        lin = saturate(lin * (1 + _ASAdjust.z));
+        return Gam(lin);
+    }
+
+    UNITY_DECLARE_TEX2D_NOSAMPLER(_ASDecalMask);
+    float4 _ASDecalMaskST;
+    UNITY_DECLARE_TEX2D_NOSAMPLER(_ASDecal0Tex);
+    float4 _ASDecal0Color, _ASDecal0ST, _ASDecal0Rect, _ASDecal0Rot, _ASDecal0Params, _ASDecal0Params2;
+    UNITY_DECLARE_TEX2D_NOSAMPLER(_ASDecal1Tex);
+    float4 _ASDecal1Color, _ASDecal1ST, _ASDecal1Rect, _ASDecal1Rot, _ASDecal1Params, _ASDecal1Params2;
+    UNITY_DECLARE_TEX2D_NOSAMPLER(_ASDecal2Tex);
+    float4 _ASDecal2Color, _ASDecal2ST, _ASDecal2Rect, _ASDecal2Rot, _ASDecal2Params, _ASDecal2Params2;
+    UNITY_DECLARE_TEX2D_NOSAMPLER(_ASDecal3Tex);
+    float4 _ASDecal3Color, _ASDecal3ST, _ASDecal3Rect, _ASDecal3Rot, _ASDecal3Params, _ASDecal3Params2;
+
+    // Poiyomi customBlend() on linear colours (modes as in blender_export.blend_colors)
+    float3 DecalBlend(float3 b, float3 d, int mode)
+    {
+        if (mode == 1) return min(b, d);
+        if (mode == 2) return b * d;
+        if (mode == 5) return max(b, d);
+        if (mode == 6) return 1 - (1 - b) * (1 - d);
+        if (mode == 7) return max(b - d, 0);
+        if (mode == 8) return min(b + d, 1);
+        if (mode == 9) return lerp(2 * b * d, 1 - 2 * (1 - b) * (1 - d), step(0.5, b));
+        if (mode == 19) return b / max(d, 1e-4);
+        if (mode == 20) return b + b * d;
+        return d;
+    }
+
+    // One decal like the converter's bake (blender_export.bake_decal_pixels): rotate around the centre, map the
+    // rectangle to 0..1, colour × texture in linear space, hue, fade × mask channel, blend.
+    float3 Decal(float3 lin, float2 uv, Texture2D tex, float4 c, float4 st, float4 rect, float4 rot, float4 p, float4 p2, float4 mask)
+    {
+        if (p.w < 0.5) return lin;
+        float2 x = uv - rot.xy;
+        float2 r = float2(x.x * rot.z - x.y * rot.w, x.x * rot.w + x.y * rot.z) + rot.xy;
+        float2 duv = (r - rect.xy) / (rect.zw - rect.xy);
+        float inside = p2.x > 0.5 ? 1 : step(0, duv.x) * step(duv.x, 1) * step(0, duv.y) * step(duv.y, 1);
+        float4 t = tex.Sample(sampler_MainTex, duv * st.xy + st.zw);  // duv is affine in uv: smooth derivatives
+        float3 d = Lin(t.rgb) * Lin(c.rgb);
+        if (p.z != 0) d = Lin(HueShift(Gam(d), p.z));
+        float a = saturate(t.a * c.a * p.x * inside * mask[(int)round(p2.y)]);
+        return lerp(lin, DecalBlend(lin, d, (int)round(p.y)), a);
+    }
+
+    float3 Decals(float3 rgb, float2 uv)
+    {
+        if (_ASDecal0Params.w + _ASDecal1Params.w + _ASDecal2Params.w + _ASDecal3Params.w < 0.5) return rgb;
+        float4 mask = UNITY_SAMPLE_TEX2D_SAMPLER(_ASDecalMask, _MainTex, uv * _ASDecalMaskST.xy + _ASDecalMaskST.zw);
+        float3 lin = Lin(saturate(rgb));
+        lin = Decal(lin, uv, _ASDecal0Tex, _ASDecal0Color, _ASDecal0ST, _ASDecal0Rect, _ASDecal0Rot, _ASDecal0Params, _ASDecal0Params2, mask);
+        lin = Decal(lin, uv, _ASDecal1Tex, _ASDecal1Color, _ASDecal1ST, _ASDecal1Rect, _ASDecal1Rot, _ASDecal1Params, _ASDecal1Params2, mask);
+        lin = Decal(lin, uv, _ASDecal2Tex, _ASDecal2Color, _ASDecal2ST, _ASDecal2Rect, _ASDecal2Rot, _ASDecal2Params, _ASDecal2Params2, mask);
+        lin = Decal(lin, uv, _ASDecal3Tex, _ASDecal3Color, _ASDecal3ST, _ASDecal3Rect, _ASDecal3Rot, _ASDecal3Params, _ASDecal3Params2, mask);
+        return Gam(saturate(lin));
+    }
+
+    UNITY_DECLARE_TEX2D_NOSAMPLER(_ASRgbMask);
+    float4 _ASRgbMaskST;
+    UNITY_DECLARE_TEX2D_NOSAMPLER(_ASRgb0Tex);
+    float4 _ASRgb0Color, _ASRgb0ST, _ASRgb0Params;
+    UNITY_DECLARE_TEX2D_NOSAMPLER(_ASRgb1Tex);
+    float4 _ASRgb1Color, _ASRgb1ST, _ASRgb1Params;
+    UNITY_DECLARE_TEX2D_NOSAMPLER(_ASRgb2Tex);
+    float4 _ASRgb2Color, _ASRgb2ST, _ASRgb2Params;
+    UNITY_DECLARE_TEX2D_NOSAMPLER(_ASRgb3Tex);
+    float4 _ASRgb3Color, _ASRgb3ST, _ASRgb3Params;
+
+    // One layer of Poiyomi's RGBA colour masking: colour × texture (linear), alpha × mask channel, blend like a decal.
+    float3 RgbLayer(float3 lin, float2 uv, Texture2D tex, float4 c, float4 st, float4 p, float4 mask)
+    {
+        if (p.x < 0.5) return lin;
+        float4 t = tex.Sample(sampler_MainTex, uv * st.xy + st.zw);
+        float3 d = Lin(t.rgb) * Lin(c.rgb);
+        float a = saturate(t.a * c.a * mask[(int)round(p.z)]);
+        return lerp(lin, DecalBlend(lin, d, (int)round(p.y)), a);
+    }
+
+    float3 RgbMask(float3 rgb, float2 uv)
+    {
+        if (_ASRgb0Params.x + _ASRgb1Params.x + _ASRgb2Params.x + _ASRgb3Params.x < 0.5) return rgb;
+        float4 mask = UNITY_SAMPLE_TEX2D_SAMPLER(_ASRgbMask, _MainTex, uv * _ASRgbMaskST.xy + _ASRgbMaskST.zw);
+        float3 lin = Lin(saturate(rgb));
+        lin = RgbLayer(lin, uv, _ASRgb0Tex, _ASRgb0Color, _ASRgb0ST, _ASRgb0Params, mask);
+        lin = RgbLayer(lin, uv, _ASRgb1Tex, _ASRgb1Color, _ASRgb1ST, _ASRgb1Params, mask);
+        lin = RgbLayer(lin, uv, _ASRgb2Tex, _ASRgb2Color, _ASRgb2ST, _ASRgb2Params, mask);
+        lin = RgbLayer(lin, uv, _ASRgb3Tex, _ASRgb3Color, _ASRgb3ST, _ASRgb3Params, mask);
+        return Gam(saturate(lin));
+    }
+
+    fixed4 _ASPostTint;
+    float4 _ASPost;
+
+    // Poiyomi post processing on the final linear colour: tint, hue, saturation (towards luma), brightness.
+    float3 Post(float3 lin)
+    {
+        if (_ASPost.w < 0.5) return lin;
+        lin *= Lin(_ASPostTint.rgb);
+        lin = HueShift(lin, _ASPost.x);
+        float luma = dot(lin, float3(0.2126, 0.7152, 0.0722));
+        lin = lerp(luma.xxx, lin, _ASPost.y);
+        return max(lin * _ASPost.z, 0);
+    }
+
     // Set globally by the mod (config Brightness/Shading); 0 = not set
     float _AvatarSkinsExposure, _AvatarSkinsShade;
 
     float Exposure() { return _AvatarSkinsExposure > 0 ? _AvatarSkinsExposure : 0.65; }
 
-    // Ambient light from the normal's direction plus main light with a soft shadow side (half Lambert),
-    // times brightness. Instead of pure flat light, which clips to full brightness in the game.
+    // How much of the main light reaches the surface (1 = lit side). Flat materials get a soft half-Lambert side
+    // as strong as the global setting; the other kinds follow the material's Poiyomi lighting mode.
+    float3 Shading(float ndl)
+    {
+        float halfL = saturate(ndl * 0.5 + 0.5);
+        float4 p = _ShadowParams;
+        if (_LightKind < 0.5)
+            return lerp(1, halfL, saturate(_AvatarSkinsShade));
+        float3 s;
+        if (_LightKind < 1.5)        // toon: shadow colour below the border, blurred
+            s = lerp(Lin(_ShadowColor.rgb), 1, saturate((halfL - p.y + p.z * 0.5) / max(p.z, 1e-4)));
+        else if (_LightKind < 2.5)   // ramp texture by half Lambert (Poiyomi TextureRamp)
+            s = Lin(UNITY_SAMPLE_TEX2D_SAMPLER_LOD(_ShadowRamp, _MainTex, float2(clamp(halfL + p.w, 0.01, 0.99), 0.5), 0).rgb);
+        else                         // lambert with wrap (Realistic, Skin, Wrapped)
+            s = saturate((ndl + p.w) / (1 + p.w));
+        // the game's ambient light is weak, so a black ramp would leave only black: the global setting limits the
+        // depth (default 0.35 -> 70 % of the material's strength, 0.5 or more -> full)
+        return lerp(1, s, saturate(p.x) * saturate(_AvatarSkinsShade * 2));
+    }
+
+    // Ambient light from the normal's direction plus main light with the material's shading, times brightness.
+    // Instead of pure flat light, which clips to full brightness in the game.
     float3 ToonLight(float3 n)
     {
         float3 amb = Lin(ShadeSH9(float4(n, 1)));
         float3 ldir = normalize(_WorldSpaceLightPos0.xyz + float3(0, 1e-4, 0));
-        float wrap = saturate(dot(n, ldir) * 0.5 + 0.5);
-        float shade = lerp(1, wrap, saturate(_AvatarSkinsShade));
-        float3 l = (amb + Lin(_LightColor0.rgb) * shade) * Exposure();
+        float3 l = (amb + Lin(_LightColor0.rgb) * Shading(dot(n, ldir))) * Exposure();
         return clamp(l, _MinLight, _LightCap);
     }
 
@@ -210,15 +421,21 @@ Shader "AvatarSkins/Toon"
 
             #define SAMPLE(tex, uv) UNITY_SAMPLE_TEX2D_SAMPLER(tex, _MainTex, uv)
 
+            // Poiyomi's own rim style. p2.z: 0 = off, 1 + blend mode (0 add, 1 replace, 2 multiply, 3 mixed, 4 screen).
             float3 Rim(float3 col, float3 base, float3 light, float ndv, float2 uv, fixed4 c, float4 p, float4 p2, float mask)
             {
                 if (p2.z < 0.5) return col;
-                float width = max(p.x, 1e-3);
-                float rim = 1 - smoothstep(min(p.y, width), width, ndv);
-                rim = pow(saturate(rim), max(p.w, 0.05)) * c.a * mask;
+                float width = max(lerp(-0.05, 1, p.x), 1e-3);
+                float rim = 1 - smoothstep(min(p.y, width), width, pow(saturate(ndv), max(p.w, 0.05)));
+                float k = saturate(rim) * c.a * mask * p2.y;
                 float3 rc = Lin(c.rgb) * lerp(1, base, p2.x) * p.z;
-                rc *= lerp(1, light, p2.w);
-                return col + rc * rim * p2.y;
+                float3 l = lerp(1, light, p2.w);
+                int mode = (int)round(p2.z) - 1;
+                if (mode == 1) return lerp(col, rc * l, k);
+                if (mode == 2) return lerp(col, col * rc, k);
+                if (mode == 3) return lerp(col, col + col * rc, k);
+                if (mode == 4) return col + (1 - saturate(base)) * rc * l * k;
+                return col + rc * l * k;
             }
 
             void Matcap(inout float3 col, inout float3 emis, float3 base, float3 light, float3 vn, float2 uv,
@@ -301,6 +518,9 @@ Shader "AvatarSkins/Toon"
             fixed4 frag(v2f i) : SV_Target
             {
                 fixed4 tex = UNITY_SAMPLE_TEX2D(_MainTex, i.uv) * _Color;
+                tex.rgb = MainColor(tex.rgb);
+                tex.rgb = RgbMask(tex.rgb, i.uv);
+                tex.rgb = Decals(tex.rgb, i.uv);
                 if (_Cutoff > 0) clip(tex.a - _Cutoff);
                 float3 base = Lin(tex.rgb);
                 float3 n = normalize(i.wnorm);
@@ -332,7 +552,7 @@ Shader "AvatarSkins/Toon"
                                  SAMPLE(_Em1Map, i.uv + _Em1Pan.xy * t).rgb, SAMPLE(_Em1Mask, i.uv + _Em1Pan.zw * t).r);
                 emis += Glitter(base, light, i.uv, n, v);
 
-                fixed4 o = fixed4(Gam(col + emis), tex.a);
+                fixed4 o = fixed4(Gam(Post(col + emis)), tex.a);
                 UNITY_APPLY_FOG(i.fogCoord, o);
                 return o;
             }
@@ -377,9 +597,13 @@ Shader "AvatarSkins/Toon"
             fixed4 frag(v2f i) : SV_Target
             {
                 fixed4 tex = UNITY_SAMPLE_TEX2D(_MainTex, i.uv) * _Color;
+                tex.rgb = MainColor(tex.rgb);
+                tex.rgb = RgbMask(tex.rgb, i.uv);
+                tex.rgb = Decals(tex.rgb, i.uv);
                 if (_Cutoff > 0) clip(tex.a - _Cutoff);
                 UNITY_LIGHT_ATTENUATION(atten, i, i.wpos);
                 fixed4 o = fixed4(tex.rgb * min(_LightColor0.rgb * atten * Exposure(), _LightCap) * 0.5, tex.a);
+                o.rgb = Gam(Post(Lin(o.rgb)));
                 UNITY_APPLY_FOG_COLOR(i.fogCoord, o, fixed4(0, 0, 0, 0));
                 return o;
             }
@@ -425,6 +649,7 @@ Shader "AvatarSkins/Toon"
             fixed4 frag(v2f i) : SV_Target
             {
                 fixed4 tex = UNITY_SAMPLE_TEX2D(_MainTex, i.uv) * _Color;
+                tex.rgb = MainColor(tex.rgb);
                 if (_Cutoff > 0) clip(tex.a - _Cutoff);
                 fixed4 o = fixed4(Gam(Lin(_OutlineColor.rgb) * FlatLight()), 1);
                 UNITY_APPLY_FOG(i.fogCoord, o);

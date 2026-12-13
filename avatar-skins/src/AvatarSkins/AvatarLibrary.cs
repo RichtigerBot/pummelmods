@@ -16,6 +16,14 @@ namespace AvatarSkins
         public int Triangles;
         /// <summary>Scale factor from the file.</summary>
         public float Scale = 1f;
+        /// <summary>In-game menu of the avatar (empty if the VRM has none).</summary>
+        public ExpressionData Expressions = new ExpressionData();
+        /// <summary>Material → slot name used by the menu's effects.</summary>
+        public Dictionary<Material, string> SlotOf = new Dictionary<Material, string>();
+        /// <summary>All images of the file (menu icons are among them), by glTF image index.</summary>
+        public Texture2D[] Images = new Texture2D[0];
+
+        public Texture2D Image(int index) => index >= 0 && index < Images.Length ? Images[index] : null;
     }
 
     /// <summary>Loads VRM/glb files once and builds Unity objects from them.</summary>
@@ -24,6 +32,10 @@ namespace AvatarSkins
         private static readonly Dictionary<string, AvatarTemplate> Cache = new Dictionary<string, AvatarTemplate>(StringComparer.OrdinalIgnoreCase);
         private static readonly HashSet<string> Failed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private static GameObject _holder;
+
+        /// <summary>Already loaded template for a file, or null (does not load).</summary>
+        public static AvatarTemplate Cached(string path) =>
+            path != null && Cache.TryGetValue(path, out var t) && t.Root != null ? t : null;
 
         public static AvatarTemplate Get(string path, Material gameMaterial)
         {
@@ -76,7 +88,7 @@ namespace AvatarSkins
 
         private static AvatarTemplate Build(AvatarModel model, Material gameMaterial)
         {
-            var t = new AvatarTemplate { Scale = model.Scale };
+            var t = new AvatarTemplate { Scale = model.Scale, Expressions = model.Expressions };
             var root = new GameObject("Avatar");
             root.transform.SetParent(Holder.transform, false);
             t.Root = root;
@@ -105,9 +117,14 @@ namespace AvatarSkins
                     textures[i] = tex;
                 }
             }
+            t.Images = textures;
             var mats = new Material[model.Materials.Count];
             for (int i = 0; i < mats.Length; i++)
+            {
                 mats[i] = MaterialFactory.Create(model.Materials[i], textures, gameMaterial);
+                if (mats[i] != null && model.Materials[i].Slot != null)
+                    t.SlotOf[mats[i]] = model.Materials[i].Slot;
+            }
 
             for (int i = 0; i < model.Nodes.Count; i++)
             {
@@ -203,9 +220,35 @@ namespace AvatarSkins
                     bp[j] = ToMatrix(skin.Bindposes, j * 16);
                 mesh.bindposes = bp;
             }
+            AddBlendShapes(mesh, md, vcount);
             mesh.RecalculateBounds();
             mesh.UploadMeshData(true);
             return mesh;
+        }
+
+        /// <summary>Morph targets (shape keys the in-game menu switches) as blendshapes, full at weight 100.</summary>
+        private static void AddBlendShapes(Mesh mesh, MeshData md, int vcount)
+        {
+            for (int t = 0; t < md.TargetNames.Count; t++)
+            {
+                var deltas = new Vector3[vcount];
+                bool any = false;
+                int baseV = 0;
+                foreach (var p in md.Primitives)
+                {
+                    var d = t < p.Targets.Count ? p.Targets[t] : null;
+                    if (d != null)
+                    {
+                        any = true;
+                        for (int v = 0; v < p.VertexCount; v++)
+                            deltas[baseV + v] = new Vector3(d[v * 3], d[v * 3 + 1], d[v * 3 + 2]);
+                    }
+                    baseV += p.VertexCount;
+                }
+                string name = md.TargetNames[t];
+                if (any && mesh.GetBlendShapeIndex(name) < 0)
+                    mesh.AddBlendShapeFrame(name, 100f, deltas, null, null);
+            }
         }
 
         private static BoneWeight MakeWeight(int[] joints, float[] w, int v)
@@ -246,6 +289,27 @@ namespace AvatarSkins
     {
         public static string Mode = "auto";
         private static Material _fallback;
+
+        private static Material _invisible;
+
+        /// <summary>Material for submeshes the in-game menu hides: the toon shader with everything clipped (a null
+        /// material would render the error shader). Null without the toon shader.</summary>
+        public static Material Invisible
+        {
+            get
+            {
+                if (_invisible == null && ToonShader.Shader != null)
+                {
+                    _invisible = new Material(ToonShader.Shader) { name = "AvatarSkins.Hidden" };
+                    _invisible.SetFloat("_Cutoff", 2f);
+                    _invisible.SetFloat("_OutlineWidth", 0f);
+                    _invisible.SetShaderPassEnabled("ForwardAdd", false);
+                    _invisible.SetShaderPassEnabled("Always", false);
+                    _invisible.SetShaderPassEnabled("ShadowCaster", false);
+                }
+                return _invisible;
+            }
+        }
 
         public static Material Fallback(Material game)
         {

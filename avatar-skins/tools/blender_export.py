@@ -22,6 +22,160 @@ try:
 except ImportError:  # pragma: no cover
     np = None
 
+# Below the mod's default [Sync] MaxTriangles (300000): heavier avatars are not shown to the other players.
+MAX_TRIANGLES = 280_000
+MIN_RATIO = 0.2     # no mesh is reduced below a fifth of its triangles
+SMALL_MESH = 2_000  # small meshes (eyes, teeth, buttons) are never reduced
+
+
+def triangle_budget(counts: dict, target: int, min_ratio: float = MIN_RATIO, small: int = SMALL_MESH,
+                    fixed: dict | None = None) -> dict:
+    """Decimate ratio per mesh so the total stays at or below target. The largest meshes are reduced first (all down
+    to a common cap), none below min_ratio, small ones never. fixed: triangles per mesh that stay anyway (moved by
+    shape keys), so the other meshes give more. {} = nothing to do."""
+    total = sum(counts.values())
+    if target <= 0 or total <= target:
+        return {}
+    fixed = fixed or {}
+
+    def keep_n(name, n, cap):
+        return n if n <= small else max(min(n, cap), n * min_ratio, min(n, fixed.get(name, 0)))
+
+    def kept(cap):
+        return sum(keep_n(name, n, cap) for name, n in counts.items())
+
+    lo, hi = 0, max(counts.values())  # kept(hi) = total > target
+    if kept(0) <= target:
+        while hi - lo > 1:
+            mid = (lo + hi) // 2
+            if kept(mid) <= target:
+                lo = mid
+            else:
+                hi = mid
+    return {name: keep_n(name, n, lo) / n for name, n in counts.items() if n > small and keep_n(name, n, lo) < n}
+
+
+def triangles(obj) -> int:
+    return sum(len(p.vertices) - 2 for p in obj.data.polygons)
+
+
+SHAPE_MOVE_EPS = 1e-5  # metres: a shape key moves a vertex more than this
+
+
+def moving_vertices(deltas, eps: float = SHAPE_MOVE_EPS):
+    """Bool per vertex: some shape key moves it. deltas: list of (name, n×3 array)."""
+    import numpy as np  # noqa: PLC0415
+    if not deltas:
+        return None
+    move = np.zeros(len(deltas[0][1]), dtype=bool)
+    for _, d in deltas:
+        move |= (np.abs(d) > eps).any(axis=1)
+    return move
+
+
+def shape_moving_triangles(obj) -> int:
+    """Triangles touching a vertex that a shape key moves (kept out of the reduction by with_shape_keys)."""
+    keys = obj.data.shape_keys
+    if not keys or len(keys.key_blocks) < 2:
+        return 0
+    import numpy as np  # noqa: PLC0415
+    blocks = keys.key_blocks
+    n = len(obj.data.vertices)
+    basis = np.empty(n * 3, np.float32)
+    blocks[0].data.foreach_get("co", basis)
+    deltas = []
+    for kb in blocks[1:]:
+        a = np.empty(n * 3, np.float32)
+        kb.data.foreach_get("co", a)
+        deltas.append((kb.name, (a - basis).reshape(-1, 3)))
+    move = moving_vertices(deltas)
+    return sum(len(p.vertices) - 2 for p in obj.data.polygons if any(move[v] for v in p.vertices))
+
+
+def with_shape_keys(obj, apply, mod=None):
+    """Run apply() (e.g. a decimate modifier) on a mesh with shape keys, which Blender refuses: remove the keys,
+    apply, then rebuild each key from the delta of the nearest original vertex.
+    With a decimate modifier (mod), vertices a key moves are kept out of the reduction (vertex group with a high
+    factor): a collapsed vertex would get the delta of a wrong neighbour, and clothes that a key folds into the
+    body (FERN joggers) would tear when shown."""
+    keys = obj.data.shape_keys
+    if not keys or len(keys.key_blocks) < 2:
+        apply()
+        return
+    import numpy as np  # noqa: PLC0415
+    from mathutils import kdtree  # noqa: PLC0415
+    blocks = keys.key_blocks
+    n = len(obj.data.vertices)
+    basis = np.empty(n * 3, np.float32)
+    blocks[0].data.foreach_get("co", basis)
+    basis = basis.reshape(-1, 3)
+    basis_name = blocks[0].name
+    deltas = []
+    for kb in blocks[1:]:
+        a = np.empty(n * 3, np.float32)
+        kb.data.foreach_get("co", a)
+        deltas.append((kb.name, a.reshape(-1, 3) - basis))
+    obj.shape_key_clear()
+    group = None
+    move = moving_vertices(deltas)
+    if mod is not None and move is not None and move.any():
+        group = obj.vertex_groups.new(name="avatarskins_static")
+        static = [int(i) for i in np.nonzero(~move)[0]]
+        if static:
+            group.add(static, 1.0, "REPLACE")
+        mod.vertex_group = group.name
+        mod.vertex_group_factor = 1000.0
+        # the weights only order the collapses (static edges first); the ratio must leave room for the moving part
+        polys = obj.data.polygons
+        moving = sum(1 for p in polys if any(move[v] for v in p.vertices))
+        frac = moving / max(1, len(polys))
+        old_ratio = mod.ratio
+        mod.ratio = min(1.0, max(old_ratio, frac))
+        log(f"{obj.name}: {int(move.sum())} of {n} vertices move with shape keys, kept out of the reduction "
+            f"(ratio {old_ratio:.2f} → {mod.ratio:.2f})")
+    apply()
+    if group is not None:  # the modifier rebuilt the mesh: look the group up again
+        g = obj.vertex_groups.get("avatarskins_static")
+        if g is not None:
+            obj.vertex_groups.remove(g)
+    tree = kdtree.KDTree(n)
+    for i, c in enumerate(basis):
+        tree.insert(c, i)
+    tree.balance()
+    m = len(obj.data.vertices)
+    co = np.empty(m * 3, np.float32)
+    obj.data.vertices.foreach_get("co", co)
+    co = co.reshape(-1, 3)
+    near = np.fromiter((tree.find(c)[1] for c in co), dtype=np.int64, count=m)
+    obj.shape_key_add(name=basis_name, from_mix=False)
+    for name, d in deltas:
+        kb = obj.shape_key_add(name=name, from_mix=False)
+        kb.data.foreach_set("co", (co + d[near]).ravel())
+
+
+def reduce_triangles(meshes, target: int) -> None:
+    """Decimate (collapse) the heaviest meshes until the avatar has at most target triangles."""
+    for _ in range(2):  # the modifier hits the ratio only roughly: one more pass if still above
+        counts = {o.name: triangles(o) for o in meshes}
+        fixed = {o.name: shape_moving_triangles(o) for o in meshes if o.name in counts}
+        ratios = triangle_budget(counts, target, fixed=fixed)
+        if not ratios:
+            break
+        log(f"triangles: {sum(counts.values())} above {target}, reducing:",
+            ", ".join(f"{n} {counts[n]}→{int(counts[n] * r)}" for n, r in sorted(ratios.items(), key=lambda kv: -counts[kv[0]])))
+        for o in meshes:
+            r = ratios.get(o.name)
+            if r is None:
+                continue
+            mod = o.modifiers.new("budget", "DECIMATE")
+            mod.ratio = r
+            mod.use_collapse_triangulate = True
+            bpy.context.view_layer.objects.active = o
+            with_shape_keys(o, lambda: bpy.ops.object.modifier_apply(modifier=mod.name), mod)
+    total = sum(triangles(o) for o in meshes)
+    if target > 0 and total > target:
+        log(f"triangles: still {total} (limit {target}); other players may not see this avatar")
+
 
 def win(p):
     """Unix path for Blender under Wine (drive Z:); unchanged for native Blender."""
@@ -68,11 +222,63 @@ def strip_vertex_colors(mesh) -> int:
     return n
 
 
-def apply_shapes(obj, mesh_spec):
+def expression_needs(spec) -> dict:
+    """What the in-game menu (task 003) switches and the export therefore must keep: meshes, slots, shape keys
+    ("#i" = FBX index or name) per mesh, and the UV tiles to split into slots of their own."""
+    expr = spec.get("expressions") or {}
+    need = {"meshes": set(), "slots": {}, "shapes": {}, "split": expr.get("split", {}), "colors": {}, "decals": {}}
+    for c in expr.get("controls", []):
+        for e in c.get("effects", []):
+            need["meshes"].update(e.get("meshes", {}))
+            for mesh, slots in e.get("slots", {}).items():
+                need["slots"].setdefault(mesh, set()).update(sl.split("#t")[0] for sl in slots)
+            for mesh, shapes in e.get("shapes", {}).items():
+                need["shapes"].setdefault(mesh, set()).update(shapes)
+            for mesh, slots in e.get("colors", {}).items():
+                need["colors"].setdefault(mesh, set()).update(slots)
+            for mesh, slots in e.get("decals", {}).items():
+                need["decals"].setdefault(mesh, set()).update(slots)
+    return need
+
+
+def runtime_color_slot(s: dict) -> dict:
+    """Slot whose colour the menu changes: hue, tint and colour adjust are not baked, the shader applies them
+    (vrm_patch.add_color_defaults writes the default values)."""
+    c = list(s.get("color") or [1, 1, 1, 1])
+    return dict(s, hue_shift=0.0, color=[1.0, 1.0, 1.0, c[3] if len(c) > 3 else 1.0], color_adjust=None)
+
+
+def visible_decals(s: dict) -> list[dict]:
+    """Decals that show in this state (faded ones stay in the spec for the menu)."""
+    return [d for d in s.get("decals", []) if d.get("alpha", 1.0) * (d.get("color") or [1, 1, 1, 1])[3] > 1e-3]
+
+
+def shape_block_name(key, names):
+    """Shape key name for "#i" (FBX index; Blender has the basis at 0) or a name; None if unknown."""
+    if key.startswith("#"):
+        j = int(key[1:]) + 1
+        return names[j] if j < len(names) else None
+    return key if key in names else None
+
+
+def rename_shapes(expr, renames) -> dict:
+    """Effects with Blender shape key names instead of FBX indices; unknown keys are dropped."""
+    for c in expr.get("controls", []):
+        for e in c.get("effects", []):
+            for mesh, shapes in list(e.get("shapes", {}).items()):
+                m = renames.get(mesh, {})
+                e["shapes"][mesh] = {m[k]: v for k, v in shapes.items() if m.get(k)}
+    return expr
+
+
+def apply_shapes(obj, mesh_spec, keep=()):
+    """Bake the chosen blendshape weights into the mesh. Shape keys in keep (switched in game) stay as shape keys,
+    on top of the baked shape. Returns {key in keep: shape key name}."""
     keys = obj.data.shape_keys
     if not keys:
-        return
+        return {}
     blocks = keys.key_blocks
+    names = [k.name for k in blocks]
     for k in blocks:
         k.value = 0.0
     for i, v in mesh_spec.get("blendshapes_by_index", {}).items():
@@ -82,13 +288,42 @@ def apply_shapes(obj, mesh_spec):
     for name, v in mesh_spec.get("blendshapes_by_name", {}).items():
         if name in blocks:
             blocks[name].value = float(v) / 100.0
-    bpy.context.view_layer.objects.active = obj
-    obj.select_set(True)
-    bpy.ops.object.shape_key_remove(all=True, apply_mix=True)
-    obj.select_set(False)
+    renames = {k: shape_block_name(k, names) for k in keep}
+    kept = {n for n in renames.values() if n and n != names[0]}
+    if not kept:
+        bpy.context.view_layer.objects.active = obj
+        obj.select_set(True)
+        bpy.ops.object.shape_key_remove(all=True, apply_mix=True)
+        obj.select_set(False)
+        return {}
+    import numpy as np  # noqa: PLC0415
+    n = len(obj.data.vertices) * 3
+
+    def co(kb):
+        a = np.empty(n, np.float32)
+        kb.data.foreach_get("co", a)
+        return a
+    basis = co(blocks[0])
+    mix = basis.copy()
+    for kb in blocks[1:]:
+        if kb.name not in kept and kb.value:
+            mix += (co(kb) - basis) * kb.value
+    for kb in blocks[1:]:
+        if kb.name in kept:
+            kb.data.foreach_set("co", mix + co(kb) - basis)
+    blocks[0].data.foreach_set("co", mix)
+    obj.data.vertices.foreach_set("co", mix)
+    for kb in [kb for kb in blocks[1:] if kb.name not in kept]:
+        obj.shape_key_remove(kb)
+    for kb in obj.data.shape_keys.key_blocks:
+        kb.value = 0.0
+    log(obj.name, "shape keys kept for the menu:", len(kept))
+    return {k: v for k, v in renames.items() if v in kept}
 
 
-def delete_hidden_faces(obj, mesh_spec):
+def delete_hidden_faces(obj, mesh_spec, keep_slots=(), split=None):
+    """keep_slots: hidden slots the menu can show (kept); split: {slot: {"tiles": ...}} switchable tiles (kept)."""
+    split = split or {}
     slots = mesh_spec["slots"]
     me = obj.data
     names = [slot_key(m.name, slots) or "" if m else "" for m in me.materials]
@@ -102,9 +337,11 @@ def delete_hidden_faces(obj, mesh_spec):
         if s is None:
             continue
         if s["hidden"]:
-            doomed.append(f)
+            if mname not in keep_slots:
+                doomed.append(f)
             continue
-        tiles = s["discard_tiles"]
+        switchable = split.get(mname, {}).get("tiles", [])
+        tiles = [t for t in s["discard_tiles"] if list(t) not in switchable]
         if tiles:
             ch = s["discard_uv"]
             if ch >= len(uv_layers):
@@ -119,6 +356,41 @@ def delete_hidden_faces(obj, mesh_spec):
     bm.to_mesh(me)
     bm.free()
     log(obj.name, "faces removed:", len(doomed), "left:", len(me.polygons))
+
+
+def split_tiles(obj, split, bases):
+    """Move the faces of switchable UV tiles into copies of their material ("<material>#t<row>_<col>")."""
+    if not split:
+        return
+    me = obj.data
+    bm = bmesh.new()
+    bm.from_mesh(me)
+    uv_layers = list(bm.loops.layers.uv.values())
+    new_index = {}
+    moved = 0
+    for f in bm.faces:
+        base = bases[f.material_index] if f.material_index < len(bases) else None
+        sp = split.get(base)
+        if not sp or sp["uv"] >= len(uv_layers):
+            continue
+        uv = uv_layers[sp["uv"]]
+        u = sum(l[uv].uv.x for l in f.loops) / len(f.loops)
+        v = sum(l[uv].uv.y for l in f.loops) / len(f.loops)
+        tile = [int(math.floor(v)), int(math.floor(u))]
+        if tile not in sp["tiles"]:
+            continue
+        key = (f.material_index, tile[0], tile[1])
+        if key not in new_index:
+            src = me.materials[f.material_index]
+            m = src.copy()
+            m.name = f"{src.name}#t{tile[0]}_{tile[1]}"
+            me.materials.append(m)
+            new_index[key] = len(me.materials) - 1
+        f.material_index = new_index[key]
+        moved += 1
+    bm.to_mesh(me)
+    bm.free()
+    log(obj.name, "switchable UV tiles:", len(new_index), "faces:", moved)
 
 
 def hsv_rotate(rgb, amount):
@@ -312,7 +584,7 @@ def bake_alpha(img, s, max_tex):
 def bake_decals(img, s, max_tex):
     """Bake the slot's Poiyomi decals into the main texture image (after hue shift and tint, like Poiyomi)."""
     layers = []
-    for d in s.get("decals", []):
+    for d in visible_decals(s):
         t = load_image(d.get("texture"), max_tex) if d.get("texture") else None
         if d.get("texture") and t is None:
             continue  # decal texture missing in the project: Unity would show nothing either
@@ -328,12 +600,48 @@ def bake_decals(img, s, max_tex):
     log("decals baked:", img.name, len(layers))
 
 
-def hue_rotate(img, amount, tint, max_size):
-    """Rotate hue (HSV) and multiply with colour; shrinks to max_size."""
+def color_adjust_pixels(rgb, adj, mask=None):
+    """Poiyomi "Color Adjust" on (n, 3) sRGB values, computed in linear space like the shader:
+    gamma, saturation (towards luma 0.3/0.59/0.11), brightness (× (1 + b), clamped). mask: (n, 4) RGBA of
+    _MainColorAdjustTexture (G brightness, B saturation, A gamma) or None."""
+    lin = srgb_to_linear(np.clip(rgb, 0.0, 1.0))
+    ones = np.ones(len(lin), dtype=lin.dtype)
+    mg, mb, ma = (ones, ones, ones) if mask is None else (mask[:, 1], mask[:, 2], mask[:, 3])
+    gamma = float(adj.get("gamma", 1.0))
+    if abs(gamma - 1) > 1e-6:
+        lin = lin + (np.power(np.abs(lin), gamma) - lin) * ma[:, None]
+    sat = float(adj.get("saturation", 0.0))
+    if sat:
+        luma = (lin @ np.array([0.3, 0.59, 0.11], dtype=lin.dtype))[:, None]
+        lin = lin + (luma - lin) * (-sat * mb)[:, None]
+    br = float(adj.get("brightness", 0.0))
+    if br:
+        lin = np.clip(lin + (lin * (1 + br) - lin) * mg[:, None], 0.0, 1.0)
+    return linear_to_srgb(lin).astype(rgb.dtype)
+
+
+def load_mask_pixels(path, size):
+    """RGBA pixels of a mask texture scaled to size (w, h), or None."""
+    if not path or not os.path.exists(win(path)):
+        return None
+    m = bpy.data.images.load(win(path), check_existing=False)
+    try:
+        m.colorspace_settings.name = "Non-Color"
+        if tuple(m.size) != tuple(size):
+            m.scale(int(size[0]), int(size[1]))
+        px = np.empty(len(m.pixels), dtype=np.float32)
+        m.pixels.foreach_get(px)
+        return px.reshape(-1, 4)
+    finally:
+        bpy.data.images.remove(m)
+
+
+def hue_rotate(img, amount, tint, max_size, adjust=None, adjust_mask=None):
+    """Rotate hue (HSV), multiply with colour and apply Poiyomi's colour adjustment; shrinks to max_size."""
     if max_size and max(img.size) > max_size:
         f = max_size / max(img.size)
         img.scale(max(1, int(img.size[0] * f)), max(1, int(img.size[1] * f)))
-    if (not amount or amount % 1.0 == 0) and all(abs(c - 1) < 1e-3 for c in tint[:3]):
+    if (not amount or amount % 1.0 == 0) and all(abs(c - 1) < 1e-3 for c in tint[:3]) and not adjust:
         return img
     px = np.empty(len(img.pixels), dtype=np.float32)
     img.pixels.foreach_get(px)
@@ -342,6 +650,9 @@ def hue_rotate(img, amount, tint, max_size):
     if amount and amount % 1.0:
         rgb = hsv_rotate(rgb, amount)
     rgb = rgb * np.array(tint[:3], dtype=np.float32)
+    if adjust:
+        rgb = color_adjust_pixels(rgb, adjust, load_mask_pixels(adjust_mask, img.size))
+        log("colour adjusted:", img.name, adjust)
     px[:, :3] = np.clip(rgb, 0, 1)
     img.pixels.foreach_set(px.ravel())
     img.update()
@@ -361,8 +672,9 @@ def build_material(name, s, max_tex, viewer=False):
         if viewer:
             hue_rotate(img, 0, [1, 1, 1, 1], max_tex)  # only shrink; the viewer applies hue and colour
         else:
-            hue_rotate(img, s.get("hue_shift", 0), s.get("color", [1, 1, 1, 1]), max_tex)
-        if s.get("decals"):
+            hue_rotate(img, s.get("hue_shift", 0), s.get("color", [1, 1, 1, 1]), max_tex,
+                       s.get("color_adjust"), s.get("color_adjust_mask"))
+        if visible_decals(s):
             bake_decals(img, s, max_tex)
         if s.get("cutout"):
             bake_alpha(img, s, max_tex)
@@ -374,7 +686,7 @@ def build_material(name, s, max_tex, viewer=False):
         if s.get("cutout"):
             # Blender 5 ignores blend_method and always exports BLEND; vrm_patch.set_alpha_modes sets the real mode
             nt.links.new(tex.outputs["Alpha"], bsdf.inputs["Alpha"])
-    elif s.get("decals"):
+    elif visible_decals(s):
         # no main texture: a plain texture in the material colour, so the decals have something to sit on
         c = s.get("color", [1, 1, 1, 1]) if not viewer else [1, 1, 1, 1]
         size = min(max_tex or 1024, 1024)
@@ -388,6 +700,8 @@ def build_material(name, s, max_tex, viewer=False):
         nt.links.new(tex.outputs["Color"], bsdf.inputs["Base Color"])
     elif not viewer:
         c = s.get("color", [1, 1, 1, 1])
+        if s.get("color_adjust"):
+            c = color_adjust_pixels(np.array([c[:3]], dtype=np.float32), s["color_adjust"])[0].tolist()
         bsdf.inputs["Base Color"].default_value = (c[0], c[1], c[2], 1)
     return mat
 
@@ -474,8 +788,11 @@ def main():
     bpy.ops.import_scene.fbx(filepath=win(spec["fbx"]), automatic_bone_orientation=False, use_anim=False)
 
     arm = next(o for o in bpy.data.objects if o.type == "ARMATURE")
+    need = expression_needs(spec) if not viewer else {"meshes": set(), "slots": {}, "shapes": {}, "split": {}, "colors": {}, "decals": {}}
+    renames = {}
     for o in list(bpy.data.objects):
-        inactive = o.type == "MESH" and not viewer and not spec["meshes"].get(o.name, {}).get("active", True)
+        inactive = o.type == "MESH" and not viewer and not spec["meshes"].get(o.name, {}).get("active", True) \
+            and o.name not in need["meshes"]
         if o.type == "MESH" and (o.name not in spec["meshes"] or inactive):
             log("removing", o.name)
             bpy.data.objects.remove(o, do_unlink=True)
@@ -488,16 +805,24 @@ def main():
         if n_colors:
             log(o.name, "vertex colour layers removed:", n_colors)
         if not viewer:
-            apply_shapes(o, ms)
-            delete_hidden_faces(o, ms)
+            renames[o.name] = apply_shapes(o, ms, need["shapes"].get(o.name, ()))
+            delete_hidden_faces(o, ms, need["slots"].get(o.name, ()), need["split"].get(o.name))
         # replace materials
+        bases = []
         for i, m in enumerate(o.data.materials):
             base = slot_key(m.name, ms["slots"]) if m else None
             s = ms["slots"].get(base) if base else None
             if s is None and m is not None:
                 fix_fbx_textures(m, spec.get("textures_by_name", {}), max_tex)
                 base = m.name
+            bases.append(base)
             if s is not None:
+                if base in need["colors"].get(o.name, ()):
+                    s = runtime_color_slot(s)
+                    log("colour at runtime:", f"{o.name}_{base}")
+                if base in need["decals"].get(o.name, ()) and s.get("decals"):
+                    s = dict(s, decals=[])  # the shader draws them (vrm_patch.add_runtime_decals)
+                    log("decals at runtime:", f"{o.name}_{base}")
                 o.data.materials[i] = build_material(f"{o.name}_{base}", s, max_tex, viewer)
             if viewer and o.data.materials[i] is not None:
                 if s is None:
@@ -506,17 +831,21 @@ def main():
                 o.data.materials[i]["avatarSkinsMesh"] = o.name
         if viewer:
             continue
+        split_tiles(o, need["split"].get(o.name), bases)
         if decimate < 0.999:
             mod = o.modifiers.new("dec", "DECIMATE")
             mod.ratio = decimate
             bpy.context.view_layer.objects.active = o
-            bpy.ops.object.modifier_apply(modifier=mod.name)
+            with_shape_keys(o, lambda: bpy.ops.object.modifier_apply(modifier=mod.name), mod)
             log(o.name, "after decimate:", len(o.data.polygons))
         # remove empty material slots
         bpy.context.view_layer.objects.active = o
         o.select_set(True)
         bpy.ops.object.material_slot_remove_unused()
         o.select_set(False)
+
+    if not viewer:
+        reduce_triangles([o for o in bpy.data.objects if o.type == "MESH"], int(spec.get("max_triangles", MAX_TRIANGLES)))
 
     if preview:
         try:
@@ -535,9 +864,13 @@ def main():
         return
     log("bones:", ",".join(b.name for b in arm.data.bones))
     total = sum(len(o.data.polygons) for o in bpy.data.objects if o.type == "MESH")
-    log("faces total:", total)
+    log("faces total:", total, "triangles:", sum(triangles(o) for o in bpy.data.objects if o.type == "MESH"))
+    if spec.get("expressions"):  # for vrm_patch: the menu with Blender's shape key names
+        with open(out_path + ".expressions.json", "w", encoding="utf-8") as f:
+            json.dump(rename_shapes(spec["expressions"], renames), f, ensure_ascii=False)
     bpy.ops.export_scene.gltf(
-        filepath=win(out_path), export_format="GLB", export_skins=True, export_morph=False,
+        filepath=win(out_path), export_format="GLB", export_skins=True, export_morph=any(renames.values()),
+        export_morph_normal=False,
         export_animations=False, export_yup=True, export_apply=False, export_texcoords=True,
         export_normals=True, export_materials="EXPORT", export_image_format="AUTO",
         export_def_bones=False, export_extras=False)

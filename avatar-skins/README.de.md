@@ -4,6 +4,12 @@
 
 **Du brauchst:** Pummel Party auf Steam. Sonst nichts.
 
+**Windows, am einfachsten:** `AvatarSkins-Installieren.bat` von
+**https://github.com/RichtigerBot/pummelmods/releases/latest** laden und doppelklicken. Er findet das Spiel, installiert
+alles und fragt nach dem Einladungscode der Gruppe (optional). Nochmal ausführen = aktualisieren.
+
+**Von Hand (auch Linux / Steam Deck):**
+
 1. **Herunterladen:** Die neueste Datei `AvatarSkins-PummelParty-….zip` von
    **https://github.com/RichtigerBot/pummelmods/releases/latest** laden und entpacken.
 2. **Spielordner öffnen:** In Steam Rechtsklick auf Pummel Party → *Verwalten* → *Lokale Dateien durchsuchen*.
@@ -12,11 +18,22 @@
    `WINEDLLOVERRIDES="winhttp=n,b" %command%`
 5. **Spiel starten.** Fertig.
 
-Die Avatare der anderen siehst du dann automatisch. Ist ein neuer Avatar dabei, bestätigt ihn der Host mit **F6**.
+Die Avatare der anderen siehst du dann automatisch. Dein eigener wird automatisch geteilt. Avatare von Steam-Freunden gibt
+der Host automatisch frei, andere neue bestätigt er mit **F6**.
 
-**Schneller laden (optional):** Betreibt jemand aus der Gruppe den Avatar-Server, trag in
-`BepInEx/config/avatarskins.pummelparty.cfg` unter `[Sync]` die Adresse bei `SourceUrl` und das Gruppen-Token bei
-`SourceToken` ein. Dann kommen die Avatare in Sekunden statt Minuten.
+**Updates:** Beim Spielstart fragt die Mod, wenn es eine neue Version gibt. Installiert wird sie beim nächsten Spielstart.
+
+**Avatar im Spiel umstellen:** **R** (oder rechten Stick drücken) öffnet das Expressions-Menü deines Avatars wie in VRChat:
+Kleidung und Teile an/aus, Varianten, Regler. Die anderen sehen dasselbe. Dafür den Avatar mit dem aktuellen Konverter neu
+umwandeln.
+
+**Deinstallieren:** Unter Windows `AvatarSkins-Deinstallieren.bat` doppelklicken (im ZIP und auf der Release-Seite).
+Sie entfernt Mod, Konverter, Config und Cache, fragt vor dem Löschen deiner eigenen Avatare und entfernt BepInEx nur, wenn
+keine andere Mod es nutzt. Von Hand: siehe `ANLEITUNG.txt`, Abschnitt „Entfernen“.
+
+**Schneller laden (optional):** Betreibt jemand aus der Gruppe den Avatar-Server, gibt er dir einen **Einladungscode**
+(`AVS1-…`, im F4-Fenster *Einladungscode kopieren*). Den kopieren und im Spiel im F4-Fenster *Einladungscode einfügen*
+drücken, oder beim Installer eingeben. Dann kommen die Avatare in Sekunden statt Minuten.
 
 ---
 
@@ -40,5 +57,6 @@ Einmal einrichten, danach nur noch Schritt 4.
 **Klappt nicht?**
 - „Python 3 nicht gefunden“ oder es öffnet sich der Microsoft Store: Python über den Link oben neu installieren
   und dabei den PATH-Haken setzen.
+- Die anderen sehen deinen Avatar nicht? Im F4-Fenster steht dann „Zu viele Dreiecke“. Neu umwandeln; der Konverter reduziert schwere Avatare automatisch auf 280 000 Dreiecke („Dreiecke bis“).
 - „Blender nicht gefunden“: Blender über den Link oben installieren, Konverter neu starten.
 - Bei einem neuen Paket immer den neuen Ordner `Converter` benutzen, nicht den alten.

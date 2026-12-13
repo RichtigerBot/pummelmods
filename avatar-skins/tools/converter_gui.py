@@ -16,6 +16,7 @@ import i18n
 from i18n import T
 
 TEXSIZES = ["512", "1024", "2048", "4096"]
+TRISIZES = ["150000", "200000", "280000", "0"]  # 0 = keep all; the mod hides avatars above 300000 by default
 
 
 class ScrollFrame(ttk.Frame):
@@ -143,6 +144,9 @@ class App:
         self.maxtex = tk.StringVar(value=str(self.st.get("maxtex", 1024)))
         ttk.Combobox(r1, values=TEXSIZES, textvariable=self.maxtex, width=6, state="readonly").pack(side="left", padx=4)
         ttk.Label(r1, text="px").pack(side="left")
+        ttk.Label(r1, text=T("Triangles up to:")).pack(side="left", padx=(12, 0))
+        self.maxtris = tk.StringVar(value=str(self.st.get("maxtris", 280000)))
+        ttk.Combobox(r1, values=TRISIZES, textvariable=self.maxtris, width=8).pack(side="left", padx=4)
 
         cols2 = ttk.Frame(mid)
         cols2.pack(fill="both", expand=True, **pad)
@@ -630,12 +634,16 @@ class App:
         out = os.path.join(outdir, name + ".vrm")
         inst = self.game_dirs[:1] if self.install.get() and self.game_dirs else []
         maxtex = int(self.maxtex.get() or 1024)
+        try:
+            maxtris = max(0, int(self.maxtris.get().strip() or 280000))
+        except ValueError:
+            maxtris = 280000
         blender = self.blender.get().strip() or None
         avatars = self.st.setdefault("avatars", {})
         pa = avatars.setdefault(p["path"], {})
         pa["_last"] = c["label"]
         pa[c["label"]] = {"name": name, "scale": scale, "hide": hide, "params": params}
-        self.save(outdir=outdir, install=bool(self.install.get()), maxtex=maxtex, blender=self.blender.get().strip())
+        self.save(outdir=outdir, install=bool(self.install.get()), maxtex=maxtex, maxtris=maxtris, blender=self.blender.get().strip())
         if os.path.exists(out) and not messagebox.askyesno(T("Converter"), T("{path} already exists. Replace it?", path=out)):
             return
         self.cancel = False
@@ -644,7 +652,7 @@ class App:
             self.write(T("Toggles: ") + ", ".join(f"{k}={v:g}" for k, v in params.items()))
         if hide:
             self.write(T("Hidden: ") + ", ".join(hide))
-        self.bg(lambda: convert.convert(cfg, out, maxtex, 1.0, blender, inst, self.write, lambda: self.cancel, preview=png),
+        self.bg(lambda: convert.convert(cfg, out, maxtex, 1.0, blender, inst, self.write, lambda: self.cancel, preview=png, max_triangles=maxtris),
                 lambda res: self.show_preview(png) or messagebox.showinfo(T("Converter"), T("Done:\n{path}", path=res) + (T("\n\nAlso placed in:\n{path}", path=inst[0]) if inst else "")),
                 T("Converting {name} (takes a few minutes) …", name=name))
 

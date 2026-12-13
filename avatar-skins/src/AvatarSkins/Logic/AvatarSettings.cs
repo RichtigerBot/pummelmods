@@ -19,10 +19,14 @@ namespace AvatarSkins
         /// <summary>Raise the hat by this multiple of the neck→head bone distance (the VRM head bone sits at the base of the skull).</summary>
         public const float DefaultHatHeight = 1.0f;
         public bool? HideHat, HideCape;
+        /// <summary>In-game menu state (task 003): parameter → value index; null = all defaults.</summary>
+        public Dictionary<string, int> Expr;
+        public const int MaxExpr = 128;
 
         public static readonly AvatarSettings Empty = new AvatarSettings();
 
-        public bool IsEmpty => Size == null && Exposure == null && Shade == null && HatSize == null && HatHeight == null && HideHat == null && HideCape == null;
+        public bool IsEmpty => Size == null && Exposure == null && Shade == null && HatSize == null && HatHeight == null && HideHat == null && HideCape == null
+            && (Expr == null || Expr.Count == 0);
 
         /// <summary>Clamps all values to sensible ranges (also against nonsense from other players).</summary>
         public AvatarSettings Clamped()
@@ -36,6 +40,7 @@ namespace AvatarSkins
                 HatHeight = HatHeight.HasValue ? Clamp(HatHeight.Value, -3f, 5f) : (float?)null,
                 HideHat = HideHat,
                 HideCape = HideCape,
+                Expr = CleanExpr(Expr),
             };
         }
 
@@ -49,6 +54,15 @@ namespace AvatarSkins
             if (HatHeight.HasValue) parts.Add("y=" + F(HatHeight.Value));
             if (HideHat.HasValue) parts.Add("h=" + (HideHat.Value ? "1" : "0"));
             if (HideCape.HasValue) parts.Add("c=" + (HideCape.Value ? "1" : "0"));
+            if (Expr != null && Expr.Count > 0)
+            {
+                var keys = new List<string>(Expr.Keys);
+                keys.Sort(StringComparer.Ordinal);
+                var items = new List<string>();
+                foreach (var key in keys)
+                    items.Add(Uri.EscapeDataString(key) + ":" + Expr[key].ToString(CultureInfo.InvariantCulture));
+                parts.Add("x=" + string.Join(",", items));
+            }
             return string.Join(";", parts);
         }
 
@@ -72,6 +86,18 @@ namespace AvatarSkins
                     case "y": res.HatHeight = P(v); break;
                     case "h": res.HideHat = B(v); break;
                     case "c": res.HideCape = B(v); break;
+                    case "x":
+                        res.Expr = new Dictionary<string, int>();
+                        foreach (var item in v.Split(','))
+                        {
+                            int c = item.LastIndexOf(':');
+                            if (c > 0 && int.TryParse(item.Substring(c + 1), NumberStyles.Integer, CultureInfo.InvariantCulture, out int n))
+                            {
+                                try { res.Expr[Uri.UnescapeDataString(item.Substring(0, c))] = n; }
+                                catch (Exception) { }
+                            }
+                        }
+                        break;
                 }
             }
             return res.Clamped();
@@ -95,6 +121,13 @@ namespace AvatarSkins
             res.HatHeight = Num(T("hatHeight"));
             res.HideHat = Bool(T("hideHat"));
             res.HideCape = Bool(T("hideCape"));
+            if (o["expressions"] is JObject ex)
+            {
+                res.Expr = new Dictionary<string, int>();
+                foreach (var p in ex.Properties())
+                    if (p.Value.Type == JTokenType.Integer)
+                        res.Expr[p.Name] = (int)p.Value;
+            }
             return res.Clamped();
         }
 
@@ -104,6 +137,18 @@ namespace AvatarSkins
             int dot = vrmPath.LastIndexOf('.');
             int sep = Math.Max(vrmPath.LastIndexOf('/'), vrmPath.LastIndexOf('\\'));
             return (dot > sep ? vrmPath.Substring(0, dot) : vrmPath) + ".json";
+        }
+
+        /// <summary>At most MaxExpr entries, names up to 64 characters, values 0–255; null if empty.</summary>
+        private static Dictionary<string, int> CleanExpr(Dictionary<string, int> e)
+        {
+            if (e == null)
+                return null;
+            var res = new Dictionary<string, int>();
+            foreach (var kv in e)
+                if (res.Count < MaxExpr && !string.IsNullOrEmpty(kv.Key) && kv.Key.Length <= 64 && kv.Value >= 0 && kv.Value <= 255)
+                    res[kv.Key] = kv.Value;
+            return res.Count > 0 ? res : null;
         }
 
         private static float Clamp(float v, float lo, float hi) => float.IsNaN(v) ? lo : Math.Max(lo, Math.Min(hi, v));

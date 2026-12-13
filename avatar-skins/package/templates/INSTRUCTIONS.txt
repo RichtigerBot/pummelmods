@@ -9,6 +9,12 @@ What is this?
 
 1. Install
 ----------
+  Windows, easiest: double-click "AvatarSkins-Installieren.bat". It finds the game, installs
+  everything (the converter too, to <game folder>\AvatarSkins-Converter) and asks for the group's
+  invite code (optional, for fast loading). Run it again to update.
+  If Windows warns ("Windows protected your PC"): "More info" > "Run anyway".
+
+  Manually (also Linux / Steam Deck):
   a) Open the game folder:
      Steam > Library > right-click "Pummel Party" > Manage > Browse local files.
      "PummelParty.exe" is in there.
@@ -24,14 +30,21 @@ What is this?
 
   d) Start the game. On the first start BepInEx creates some folders, which takes a bit longer.
 
+  Updates: when there is a new version, the mod asks at game start ("Download", "Later",
+  "Skip this version"). It is installed at the next game start.
+
 2. Sharing avatars
 ------------------
-  - Share your own avatar: choose an avatar (see 3.), join a lobby and press F6.
-    This confirms that you may distribute it. It then applies to this file for good.
+  - Your own avatar is shared automatically ("Always share my avatars" in the F4 window).
+    This confirms that you may distribute your avatars. With the switch off, confirm each
+    file once with F6 in the lobby.
+  - Group server (fast loading): copy the invite code (starts with AVS1-) and press
+    "Paste invite code" in the F4 window. Whoever set up the server gets the code with
+    "Copy invite code" in the F4 window. Share it only privately.
   - As host: new avatars of other players are shown in a prompt at the top centre.
     Accept (F6) or Reject (Ctrl+F6), by button or key. Until then everyone sees the
     default figure; with "Preview" only you see it beforehand.
-    Identical files in your own avatar folder and trusted Steam IDs
+    Avatars of Steam friends, identical files in your own avatar folder and trusted Steam IDs
     (F4 window, "Trust" switch) are approved without asking.
   - Loaded avatars are stored in BepInEx\data\avatar-skins\cache and transferred only once.
   - F4: status window with all players, loading progress, approvals and sliders for the
@@ -61,6 +74,10 @@ What is this?
 
 Uninstall
 ---------
-  Delete the folder "BepInEx\plugins\AvatarSkins". To remove BepInEx completely: delete
+  Windows: double-click "AvatarSkins-Deinstallieren.bat". It removes the mod, converter, config
+  and cache, asks before deleting your own avatars and removes BepInEx only if no other mod
+  uses it.
+  By hand: delete the folders "BepInEx\plugins\AvatarSkins", "BepInEx\patchers\AvatarSkins"
+  and "AvatarSkins-Converter", plus "BepInEx\config\avatarskins.pummelparty.cfg". To remove BepInEx completely: delete
   "winhttp.dll", "doorstop_config.ini", ".doorstop_version", "changelog.txt" and the folder
   "BepInEx", and on Linux remove the launch option again.

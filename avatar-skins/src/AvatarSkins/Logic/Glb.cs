@@ -54,6 +54,46 @@ namespace AvatarSkins
             return new Glb(json, bin);
         }
 
+        /// <summary>Only the JSON part of a glb file (the binary buffer is not read).</summary>
+        public static JObject ReadJson(Stream s)
+        {
+            var head = new byte[20];
+            if (s.Read(head, 0, 20) != 20 || BitConverter.ToUInt32(head, 0) != Magic)
+                throw new InvalidDataException("Not a glb file (magic missing).");
+            int clen = (int)BitConverter.ToUInt32(head, 12);
+            if (BitConverter.ToUInt32(head, 16) != ChunkJson || clen <= 0 || clen > 64 * 1024 * 1024)
+                throw new InvalidDataException("glb without JSON part.");
+            var buf = new byte[clen];
+            int got = 0;
+            while (got < clen)
+            {
+                int n = s.Read(buf, got, clen - got);
+                if (n <= 0)
+                    throw new InvalidDataException("glb JSON part cut off.");
+                got += n;
+            }
+            return JObject.Parse(Encoding.UTF8.GetString(buf));
+        }
+
+        /// <summary>Triangles of all triangle primitives (mode 4), counted like the loader and the server.</summary>
+        public static int TriangleCount(JObject json)
+        {
+            var acc = json["accessors"] as JArray;
+            int tris = 0;
+            if (acc == null || !(json["meshes"] is JArray meshes))
+                return 0;
+            foreach (var mesh in meshes)
+                foreach (var prim in mesh["primitives"] as JArray ?? new JArray())
+                {
+                    if ((int?)prim["mode"] is int mode && mode != 4)
+                        continue;
+                    int? src = (int?)prim["indices"] ?? (int?)prim["attributes"]?["POSITION"];
+                    if (src is int i && i >= 0 && i < acc.Count)
+                        tris += ((int?)acc[i]["count"] ?? 0) / 3;
+                }
+            return tris;
+        }
+
         public static int ComponentCount(string type)
         {
             switch (type)
@@ -87,17 +127,39 @@ namespace AvatarSkins
             int ctype = (int)acc["componentType"];
             bool normalized = (bool?)acc["normalized"] ?? false;
             var result = new float[count * comps];
-            if (acc["bufferView"] == null)
-                return result; // laut Spezifikation: alles 0
-            var view = (JObject)Json["bufferViews"][(int)acc["bufferView"]];
-            int baseOff = ((int?)view["byteOffset"] ?? 0) + ((int?)acc["byteOffset"] ?? 0);
             int csize = ComponentSize(ctype);
-            int stride = (int?)view["byteStride"] ?? comps * csize;
-            for (int i = 0; i < count; i++)
+            if (acc["bufferView"] != null) // without one: all 0 (spec), only the sparse values below
             {
-                int o = baseOff + i * stride;
-                for (int c = 0; c < comps; c++)
-                    result[i * comps + c] = ReadComponent(o + c * csize, ctype, normalized);
+                var view = (JObject)Json["bufferViews"][(int)acc["bufferView"]];
+                int baseOff = ((int?)view["byteOffset"] ?? 0) + ((int?)acc["byteOffset"] ?? 0);
+                int stride = (int?)view["byteStride"] ?? comps * csize;
+                for (int i = 0; i < count; i++)
+                {
+                    int o = baseOff + i * stride;
+                    for (int c = 0; c < comps; c++)
+                        result[i * comps + c] = ReadComponent(o + c * csize, ctype, normalized);
+                }
+            }
+            // sparse: only the changed elements (Blender writes morph targets like this)
+            if (acc["sparse"] is JObject sparse)
+            {
+                int n = (int)sparse["count"];
+                var si = (JObject)sparse["indices"];
+                var sv = (JObject)sparse["values"];
+                var iview = (JObject)Json["bufferViews"][(int)si["bufferView"]];
+                var vview = (JObject)Json["bufferViews"][(int)sv["bufferView"]];
+                int ioff = ((int?)iview["byteOffset"] ?? 0) + ((int?)si["byteOffset"] ?? 0);
+                int voff = ((int?)vview["byteOffset"] ?? 0) + ((int?)sv["byteOffset"] ?? 0);
+                int itype = (int)si["componentType"];
+                int isize = ComponentSize(itype);
+                for (int k = 0; k < n; k++)
+                {
+                    int target = (int)ReadComponent(ioff + k * isize, itype, false);
+                    if (target < 0 || target >= count)
+                        throw new InvalidDataException("Sparse index outside the accessor.");
+                    for (int c = 0; c < comps; c++)
+                        result[target * comps + c] = ReadComponent(voff + (k * comps + c) * csize, ctype, normalized);
+                }
             }
             return result;
         }

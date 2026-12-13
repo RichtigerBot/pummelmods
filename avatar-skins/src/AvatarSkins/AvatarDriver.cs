@@ -33,6 +33,12 @@ namespace AvatarSkins
         private GameObject _hatHiddenByUs;
         private bool HideHatNow => _settings.HideHat ?? Plugin.HideHat;
         private bool HideCapeNow => _settings.HideCape ?? Plugin.HideCape;
+        private Func<GameObject> _extra;
+        /// <summary>Body extra cosmetic of the game figure (hangs on a figure bone, mostly the hips) hidden by us.</summary>
+        private readonly List<Renderer> _extraRenderers = new List<Renderer>();
+        /// <summary>Other renderers on the game figure, logged once each (to find parts that float next to the avatar).</summary>
+        private static readonly HashSet<string> ForeignLogged = new HashSet<string>();
+        private int _extraScanFrame;
         private Transform _ppRoot;
         private SkinnedMeshRenderer _ppRenderer;
         private readonly List<Link> _links = new List<Link>();
@@ -49,10 +55,45 @@ namespace AvatarSkins
 
         public static readonly HashSet<AvatarDriver> All = new HashSet<AvatarDriver>();
 
-        public bool Init(Component owner, Transform ppRoot, SkinnedMeshRenderer ppRenderer, AvatarTemplate t, AvatarSettings settings,
-            Func<GameObject> hat, Func<Component> cape)
+        // performance (F9 window)
+        /// <summary>Debug: hide all avatars without unloading them (game figures shown instead).</summary>
+        internal static bool HideAllForTest;
+        /// <summary>Plugin.ConfigVersion when built; a different value means rebuild.</summary>
+        internal int ConfigVersion { get; private set; }
+        internal int Triangles { get; private set; }
+        internal bool Visible { get; private set; }
+        internal int MaterialCount { get; private set; }
+        private SkinnedMeshRenderer[] _skinned = new SkinnedMeshRenderer[0];
+        private sealed class ExprRenderer
         {
-            Owner = owner;
+            public Renderer R;
+            public string Mesh;
+            public Material[] Original;
+            public string[] Slots;
+        }
+        private readonly List<ExprRenderer> _expr = new List<ExprRenderer>();
+        private readonly HashSet<Renderer> _exprHidden = new HashSet<Renderer>();
+        /// <summary>Own copies of materials whose colour the menu changes (each player has their own colours).</summary>
+        private readonly List<Material> _exprMaterials = new List<Material>();
+        /// <summary>Transforms the menu scales (hair styles, ears …), by name.</summary>
+        private readonly Dictionary<string, Transform> _exprBones = new Dictionary<string, Transform>(StringComparer.Ordinal);
+        private ExpressionData _exprData = new ExpressionData();
+        private int _boundsFrame = -1;
+        private int _renderOptions;
+        private bool _boundsFixed;
+        internal int SkinnedCount => _skinned.Length;
+        /// <summary>Debug clone (F9): follows the figure's pose at an offset, touches nothing of the figure.</summary>
+        internal bool IsClone { get; private set; }
+        /// <summary>Clone position next to the figure, in figure space.</summary>
+        internal Vector3 CloneOffset;
+
+        public bool Init(Component owner, Transform ppRoot, SkinnedMeshRenderer ppRenderer, AvatarTemplate t, AvatarSettings settings,
+            Func<GameObject> hat, Func<Component> cape, Func<GameObject> extra = null, bool clone = false)
+        {
+            IsClone = clone;
+            ConfigVersion = Plugin.ConfigVersion;
+            Owner = clone ? null : owner;
+            _extra = extra;
             _settings = settings ?? AvatarSettings.Empty;
             SettingsKey = _settings.Encode();
             float size = _settings.Size ?? Plugin.Size.Value;
@@ -166,13 +207,18 @@ namespace AvatarSkins
                 foreach (var a in p.GetComponents<Animator>())
                     anims.Add(a);
             foreach (var a in anims)
-                if (a != null && a.cullingMode != AnimatorCullingMode.AlwaysAnimate)
+                if (!clone && a != null && a.cullingMode != AnimatorCullingMode.AlwaysAnimate)
                 {
                     _animators.Add(new KeyValuePair<Animator, AnimatorCullingMode>(a, a.cullingMode));
                     a.cullingMode = AnimatorCullingMode.AlwaysAnimate;
                 }
 
             _renderers = GetComponentsInChildren<Renderer>(true);
+            _skinned = GetComponentsInChildren<SkinnedMeshRenderer>(true);
+            Triangles = t.Triangles;
+            MaterialCount = 0;
+            foreach (var r in _renderers)
+                MaterialCount += r.sharedMaterials.Length;
             // per-avatar brightness/shading: overrides the global shader values for these renderers only
             if (_settings.Exposure.HasValue || _settings.Shade.HasValue)
             {
@@ -185,6 +231,8 @@ namespace AvatarSkins
                     r.SetPropertyBlock(block);
                 }
             }
+            SetupExpressions(t);
+            ApplyExpressions(_settings.Expr);
             int layer = ppRenderer.gameObject.layer;
             foreach (var tr in GetComponentsInChildren<Transform>(true))
                 tr.gameObject.layer = layer;
@@ -192,6 +240,92 @@ namespace AvatarSkins
             All.Add(this);
             Apply();
             return true;
+        }
+
+        private void SetupExpressions(AvatarTemplate t)
+        {
+            _exprData = t.Expressions ?? new ExpressionData();
+            _expr.Clear();
+            _exprBones.Clear();
+            foreach (var m in _exprMaterials)
+                if (m != null)
+                    Destroy(m);
+            _exprMaterials.Clear();
+            if (_exprData.IsEmpty)
+                return;
+            var names = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var c in _exprData.Controls)
+                foreach (var e in c.Effects)
+                    names.UnionWith(e.Bones.Keys);
+            if (names.Count > 0)
+                foreach (var tr in GetComponentsInChildren<Transform>(true))
+                    if (names.Contains(tr.name) && !_exprBones.ContainsKey(tr.name))
+                        _exprBones[tr.name] = tr;
+            foreach (var r in _renderers)
+            {
+                if (r == null)
+                    continue;
+                var mats = r.sharedMaterials;
+                var slots = new string[mats.Length];
+                for (int i = 0; i < mats.Length; i++)
+                    slots[i] = mats[i] != null && t.SlotOf.TryGetValue(mats[i], out string sl) ? sl : null;
+                // materials whose colour, decals, emission, colour masks … a menu entry sets: a copy per avatar instance
+                for (int i = 0; i < mats.Length; i++)
+                    if (slots[i] != null && _exprData.Paints(r.gameObject.name, slots[i]))
+                    {
+                        mats[i] = new Material(mats[i]);
+                        _exprMaterials.Add(mats[i]);
+                    }
+                r.sharedMaterials = mats;
+                _expr.Add(new ExprRenderer { R = r, Mesh = r.gameObject.name, Original = mats, Slots = slots });
+            }
+        }
+
+        /// <summary>Sets meshes, submeshes and blendshapes for a menu state (parameter → value index).</summary>
+        internal void ApplyExpressions(IDictionary<string, int> state)
+        {
+            _exprHidden.Clear();
+            if (_exprData.IsEmpty)
+                return;
+            var res = _exprData.Resolve(state ?? new Dictionary<string, int>());
+            var hidden = MaterialFactory.Invisible;
+            foreach (var e in _expr)
+            {
+                if (e.R == null)
+                    continue;
+                if (res.Meshes.TryGetValue(e.Mesh, out bool on) && !on)
+                    _exprHidden.Add(e.R);
+                var mats = (Material[])e.Original.Clone();
+                bool changed = false;
+                for (int i = 0; i < mats.Length; i++)
+                    if (hidden != null && e.Slots[i] != null && !res.SlotVisible(e.Mesh, e.Slots[i]))
+                    {
+                        mats[i] = hidden;
+                        changed = true;
+                    }
+                for (int i = 0; i < e.Original.Length; i++)
+                {
+                    if (e.Slots[i] == null || !_exprMaterials.Contains(e.Original[i]))
+                        continue;
+                    ToonShader.ApplyColor(e.Original[i], res.ColorOf(e.Mesh, e.Slots[i]));
+                    ToonShader.ApplyDecals(e.Original[i], res.DecalsOf(e.Mesh, e.Slots[i]));
+                    ToonShader.ApplyEmissions(e.Original[i], res.EmissionsOf(e.Mesh, e.Slots[i]));
+                    ToonShader.ApplyLayers(e.Original[i], res, e.Mesh, e.Slots[i]);
+                }
+                e.R.sharedMaterials = changed ? mats : e.Original;
+                if (e.R is SkinnedMeshRenderer smr && smr.sharedMesh != null && res.Shapes.TryGetValue(e.Mesh, out var shapes))
+                    foreach (var kv in shapes)
+                    {
+                        int idx = smr.sharedMesh.GetBlendShapeIndex(kv.Key);
+                        if (idx >= 0)
+                            smr.SetBlendShapeWeight(idx, kv.Value);
+                    }
+            }
+            foreach (var r in _exprHidden)
+                r.enabled = false;
+            foreach (var kv in res.Bones)
+                if (_exprBones.TryGetValue(kv.Key, out var tr) && tr != null)
+                    tr.localScale = Vector3.one * kv.Value;
         }
 
         private static int DepthOf(Transform t)
@@ -202,7 +336,14 @@ namespace AvatarSkins
             return d;
         }
 
-        private void OnDestroy() => Release();
+        private void OnDestroy()
+        {
+            Release();
+            foreach (var m in _exprMaterials)
+                if (m != null)
+                    Destroy(m);
+            _exprMaterials.Clear();
+        }
 
         /// <summary>
         /// Restore game figure, hat and cape right away. Call before replacing: Destroy only takes effect at frame end,
@@ -215,6 +356,8 @@ namespace AvatarSkins
             _released = true;
             _ok = false;
             All.Remove(this);
+            if (IsClone)
+                return;
             if (_ppRenderer != null)
                 _ppRenderer.forceRenderingOff = false;
             foreach (var kv in _animators)
@@ -223,6 +366,7 @@ namespace AvatarSkins
             foreach (var r in _capeRenderers)
                 if (r != null)
                     r.forceRenderingOff = false;
+            ShowExtras();
             RestoreHat();
             if (_hatHiddenByUs != null)
                 _hatHiddenByUs.SetActive(true);
@@ -287,11 +431,17 @@ namespace AvatarSkins
                 Destroy(gameObject);
                 return;
             }
-            bool visible = _ppRenderer.enabled && _ppRenderer.gameObject.activeInHierarchy;
-            _ppRenderer.forceRenderingOff = true;
+            bool visible = _ppRenderer.enabled && _ppRenderer.gameObject.activeInHierarchy && !HideAllForTest;
+            Visible = visible;
+            if (IsClone)
+            {
+                ApplyClone(visible);
+                return;
+            }
+            _ppRenderer.forceRenderingOff = !HideAllForTest;
             foreach (var r in _renderers)
-                if (r != null && r.enabled != visible)
-                    r.enabled = visible;
+                if (r != null && r.enabled != (visible && !_exprHidden.Contains(r)))
+                    r.enabled = visible && !_exprHidden.Contains(r);
             if (HideHatNow)
             {
                 RestoreHat();
@@ -317,6 +467,10 @@ namespace AvatarSkins
                         r.forceRenderingOff = false;
                 _capeRenderers.Clear();
             }
+            if (visible)
+                HandleExtras();
+            else
+                ShowExtras();
             if (!visible)
                 return;
 
@@ -336,6 +490,94 @@ namespace AvatarSkins
             }
             if (!HideHatNow)
                 FitHat();
+            UpdateBounds();
+            if (_renderOptions != Plugin.RenderOptionsVersion)
+                ApplyRenderOptions();
+        }
+
+        private void ApplyClone(bool visible)
+        {
+            foreach (var r in _renderers)
+                if (r != null && r.enabled != (visible && !_exprHidden.Contains(r)))
+                    r.enabled = visible && !_exprHidden.Contains(r);
+            if (!visible)
+                return;
+            Quaternion root = _ppRoot.rotation;
+            Quaternion rootInv = Quaternion.Inverse(root);
+            foreach (var l in _links)
+            {
+                if (l.Av == null || l.Pp == null)
+                    continue;
+                l.Av.rotation = root * (rootInv * l.Pp.rotation * l.PpRestInv) * l.AvRest;
+            }
+            if (_hips?.Av != null && _hips.Pp != null)
+            {
+                Vector3 ppHips = _ppRoot.InverseTransformPoint(_hips.Pp.position);
+                _hips.Av.position = _ppRoot.TransformPoint(ppHips + _hipsOffset + CloneOffset);
+            }
+            UpdateBounds();
+            if (_renderOptions != Plugin.RenderOptionsVersion)
+                ApplyRenderOptions();
+        }
+
+        /// <summary>Shadows, outline pass and additional-light pass from the config (live switchable).</summary>
+        private void ApplyRenderOptions()
+        {
+            _renderOptions = Plugin.RenderOptionsVersion;
+            var cast = Plugin.CastShadowsCfg.Value ? UnityEngine.Rendering.ShadowCastingMode.On : UnityEngine.Rendering.ShadowCastingMode.Off;
+            bool outline = Plugin.OutlineFactor > 0, extra = Plugin.ExtraLightsCfg.Value;
+            foreach (var r in _renderers)
+            {
+                if (r == null)
+                    continue;
+                r.shadowCastingMode = cast;
+                foreach (var m in r.sharedMaterials)
+                {
+                    if (m == null || m == MaterialFactory.Invisible)
+                        continue;
+                    m.SetShaderPassEnabled("Always", outline);   // OUTLINE pass of the toon shader
+                    m.SetShaderPassEnabled("ForwardAdd", extra);
+                }
+            }
+        }
+
+        /// <summary>
+        /// updateWhenOffscreen recomputes the bounds from all skinned vertices on the CPU every frame (expensive with
+        /// 200k+ triangles). Default: measure them a few frames after showing, enlarge generously (poses, ragdoll)
+        /// and keep them fixed relative to the root bone. [Avatars] PreciseBounds = true restores the old behaviour.
+        /// </summary>
+        private void UpdateBounds()
+        {
+            if (Plugin.PreciseBounds)
+            {
+                if (_boundsFixed || _boundsFrame >= 0)
+                {
+                    foreach (var smr in _skinned)
+                        if (smr != null) smr.updateWhenOffscreen = true;
+                    _boundsFixed = false;
+                    _boundsFrame = -1;
+                }
+                return;
+            }
+            if (_boundsFixed)
+                return;
+            if (_boundsFrame < 0)
+            {
+                _boundsFrame = Time.frameCount + 3;
+                return;
+            }
+            if (Time.frameCount < _boundsFrame)
+                return;
+            foreach (var smr in _skinned)
+            {
+                if (smr == null)
+                    continue;
+                var b = smr.localBounds;
+                float pad = b.extents.magnitude * 0.5f;
+                smr.localBounds = new Bounds(b.center, b.size * 1.5f + Vector3.one * pad);
+                smr.updateWhenOffscreen = false;
+            }
+            _boundsFixed = true;
         }
 
         /// <summary>
@@ -360,10 +602,73 @@ namespace AvatarSkins
             }
         }
 
+        /// <summary>
+        /// The figure's body extra cosmetic hangs on a figure bone (mostly the hips) and floats next to the larger avatar:
+        /// hidden while the avatar is shown ([Avatars] HideExtras). Other renderers on the figure are logged once.
+        /// </summary>
+        private void HandleExtras()
+        {
+            if (Time.frameCount >= _extraScanFrame)
+            {
+                _extraScanFrame = Time.frameCount + 60;
+                var extra = _extra?.Invoke();
+                var hat = _hat?.Invoke();
+                foreach (var r in _ppRoot.GetComponentsInChildren<Renderer>(true))
+                {
+                    if (r == null || r == _ppRenderer || r.transform.IsChildOf(transform) || _capeRenderers.Contains(r) || _extraRenderers.Contains(r))
+                        continue;
+                    if (extra != null && r.transform.IsChildOf(extra.transform))
+                    {
+                        if (Plugin.HideExtras)
+                            _extraRenderers.Add(r);
+                        continue;
+                    }
+                    if ((hat != null && r.transform.IsChildOf(hat.transform)) || r.GetComponentInParent<Cloth>() != null || !r.enabled || !r.gameObject.activeInHierarchy)
+                        continue;
+                    string path = PathFrom(_ppRoot, r.transform);
+                    if (ForeignLogged.Count < 200 && ForeignLogged.Add(path))
+                        Plugin.Log.LogInfo($"figure part next to the avatar: {path} ({r.GetType().Name}, {r.sharedMaterial?.name ?? "no material"}, size {r.bounds.size.magnitude:0.00})");
+                }
+            }
+            for (int i = _extraRenderers.Count - 1; i >= 0; i--)
+            {
+                var r = _extraRenderers[i];
+                if (r == null) { _extraRenderers.RemoveAt(i); continue; }
+                r.forceRenderingOff = Plugin.HideExtras;
+            }
+        }
+
+        private void ShowExtras()
+        {
+            foreach (var r in _extraRenderers)
+                if (r != null)
+                    r.forceRenderingOff = false;
+            _extraRenderers.Clear();
+        }
+
+        private static string PathFrom(Transform root, Transform t)
+        {
+            var parts = new List<string>();
+            for (var x = t; x != null && x != root; x = x.parent)
+                parts.Add(x.name.Replace("mixamorig:", ""));
+            parts.Reverse();
+            return string.Join("/", parts);
+        }
+
+        /// <summary>Time spent in ApplyAll since the last read (F9 window).</summary>
+        internal static readonly System.Diagnostics.Stopwatch ApplyTime = new System.Diagnostics.Stopwatch();
+
         public static void ApplyAll()
         {
             if (All.Count == 0)
                 return;
+            ApplyTime.Start();
+            try { ApplyAllInner(); }
+            finally { ApplyTime.Stop(); }
+        }
+
+        private static void ApplyAllInner()
+        {
             foreach (var d in new List<AvatarDriver>(All))
             {
                 try

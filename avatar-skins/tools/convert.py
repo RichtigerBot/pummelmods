@@ -7,8 +7,10 @@ Without arguments a window opens (choose project and avatar). Runs on Windows, m
   python3 convert.py --projects [--dir FOLDER]         # list projects found
   python3 convert.py "<project>" --list                # avatars in the project
   python3 convert.py "<project>" out/Name.vrm [--avatar TEXT] [--name NAME] [--hide MAT ...] [--scale 0.9]
-                     [--set Param=1 ...] [--maxtex 1024] [--decimate 1.0] [--install]
+                     [--set Param=1 ...] [--maxtex 1024] [--decimate 1.0] [--max-triangles 280000] [--install]
   python3 convert.py tools/avatars/<avatar>.json out/Name.vrm      # old hand-written config
+  python3 convert.py "<file>.unitypackage" [--package more.unitypackage] --deps | --list | out/Name.vrm [...]
+                                                       # straight from a package: shows what it needs first
 
 Needs: Python 3.9+ with PyYAML, Blender 4.x or newer (searched, else --blender / BLENDER_EXE).
 Reads the Unity project only. Language: --lang en|de (default: system language).
@@ -235,6 +237,22 @@ def safe_name(name: str) -> str:
     return re.sub(r'[<>:"/\\|?*\x00-\x1f]', "", name).strip().rstrip(".") or "Avatar"
 
 
+def is_package(path: str) -> bool:
+    return path.lower().endswith(".unitypackage") and os.path.isfile(path)
+
+
+def package_work_dir(packages: list[str]) -> str:
+    from unitypackage import package_key  # noqa: PLC0415
+    return os.path.join(cache_dir(), "packages", package_key(packages))
+
+
+def open_packages(packages: list[str], log=print) -> tuple[str, str]:
+    """Unpack .unitypackage file(s) into the cache → (folder usable like a project, dependency report)."""
+    from unitypackage import dependencies, extract, format_report  # noqa: PLC0415
+    root = extract(packages, package_work_dir(packages), log)
+    return root, format_report(dependencies(root), T)
+
+
 def list_avatars(project: str) -> list[dict]:
     from project_config import Project  # noqa: PLC0415
     return Project(project).candidates()
@@ -254,9 +272,9 @@ def options(cfg: dict) -> dict:
 def preview_key(cfg: dict) -> str:
     """Key for the preview image: everything that determines the look."""
     import hashlib  # noqa: PLC0415
-    keys = ("fbx", "fx", "expressions", "renderers", "hide_materials", "param_overrides", "remove_meshes", "avatar")
+    keys = ("fbx", "fx", "expressions", "renderers", "hide_materials", "param_overrides", "remove_meshes", "avatar", "vrcfury", "foreign_paths")
     blob = json.dumps({k: cfg.get(k) for k in keys}, sort_keys=True, ensure_ascii=False)
-    return hashlib.sha256(("preview4" + blob).encode("utf-8")).hexdigest()[:24]  # bump when the look changes
+    return hashlib.sha256(("preview5" + blob).encode("utf-8")).hexdigest()[:24]  # bump when the look changes
 
 
 def preview_path(cfg: dict) -> str:
@@ -300,7 +318,7 @@ def make_viewer_model(cfg: dict, blender: str | None = None, log=print, cancel=N
 
 
 def convert(cfg: dict | str, out: str | None, maxtex=1024, decimate=1.0, blender: str | None = None, install_dirs=(),
-            log=print, cancel=None, preview: str | None = None, viewer=False) -> str | None:
+            log=print, cancel=None, preview: str | None = None, viewer=False, max_triangles: int | None = None) -> str | None:
     """cfg: avatar config (dict) or path to an old hand-written config. Returns the path of the VRM.
     out=None: only render the preview image, no VRM. viewer=True: write the 3D preview model (GLB) to out."""
     cmd = blender_command(blender)
@@ -319,6 +337,12 @@ def convert(cfg: dict | str, out: str | None, maxtex=1024, decimate=1.0, blender
         spec_path = os.path.join(work, "spec.json")
         log("Build spec …")
         run([sys.executable, os.path.join(HERE, "avatar_spec.py"), cfg_path, spec_path], log, cancel)
+        if max_triangles is not None:  # otherwise the default in blender_export.MAX_TRIANGLES
+            with open(spec_path, encoding="utf-8") as f:
+                spec = json.load(f)
+            spec["max_triangles"] = int(max_triangles)
+            with open(spec_path, "w", encoding="utf-8") as f:
+                json.dump(spec, f, ensure_ascii=False)
         script = os.path.join(work, "blender_export.py")
         shutil.copy(os.path.join(HERE, "blender_export.py"), script)
         glb = (out if viewer else os.path.join(work, "avatar.glb")) if out else "-"
@@ -486,9 +510,14 @@ def main(argv) -> None:
     ap.add_argument("--set", nargs="*", default=[], help="expression parameter, e.g. Horns=0")
     ap.add_argument("--maxtex", type=int, default=int(os.environ.get("MAXTEX", "1024")))
     ap.add_argument("--decimate", type=float, default=float(os.environ.get("DECIMATE", "1.0")))
+    ap.add_argument("--max-triangles", type=int, default=None,
+                    help="reduce the heaviest meshes to at most this many triangles (default 280000, 0 = off)")
     ap.add_argument("--blender", help="path to Blender (also blender.exe under Wine)")
     ap.add_argument("--install", action="store_true", help="also put the finished VRM into the mod's avatar folder")
     ap.add_argument("--lang", help="language of the window and prompts: en or de (default: system language)")
+    ap.add_argument("--package", action="append", default=[],
+                    help="another .unitypackage to unpack together with the source (base + outfit, …)")
+    ap.add_argument("--deps", action="store_true", help="only show what a .unitypackage needs")
     a = ap.parse_args(argv[1:])
     set_language(a.lang or load_settings().get("language"))
     if not have_yaml() and a.source is not None:
@@ -523,6 +552,17 @@ def main(argv) -> None:
             raise SystemExit(yaml_hint())
         cli(a.dir)
         return
+    packages = ([a.source] if is_package(a.source) else []) + a.package
+    if packages:
+        missing = [p for p in packages if not is_package(p)]
+        if missing:
+            ap.error("not a .unitypackage: " + ", ".join(missing))
+        a.source, report = open_packages(packages)
+        print(report)
+        print(T("Note: changes you made in your own Unity project are not in the package."))
+        if a.deps:
+            return
+        print()
     if a.list:
         for c in list_avatars(a.source):
             print(f"{c['label']}\t{c['blueprint']}\t{c['file']}")
@@ -536,7 +576,7 @@ def main(argv) -> None:
         cfg = analyze(a.source, a.avatar, a.name, a.hide, a.scale, parse_sets(a.set))
     else:
         cfg = a.source
-    convert(cfg, a.out, a.maxtex, a.decimate, a.blender, install)
+    convert(cfg, a.out, a.maxtex, a.decimate, a.blender, install, max_triangles=a.max_triangles)
 
 
 if __name__ == "__main__":

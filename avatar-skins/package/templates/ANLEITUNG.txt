@@ -8,6 +8,13 @@ Was ist das?
 
 1. Installieren
 ---------------
+  Windows, am einfachsten: "AvatarSkins-Installieren.bat" doppelklicken. Er findet das Spiel,
+  installiert alles (auch den Konverter nach <Spielordner>\AvatarSkins-Converter) und fragt nach
+  dem Einladungscode der Gruppe (optional, für schnelles Laden). Nochmal ausführen = aktualisieren.
+  Wenn Windows warnt ("Der Computer wurde durch Windows geschützt"): "Weitere Informationen" >
+  "Trotzdem ausführen".
+
+  Von Hand (auch Linux / Steam Deck):
   a) Spielordner öffnen:
      Steam > Bibliothek > Rechtsklick auf "Pummel Party" > Verwalten > Lokale Dateien durchsuchen.
      Dort liegt "PummelParty.exe".
@@ -23,14 +30,21 @@ Was ist das?
 
   d) Spiel starten. Beim ersten Start legt BepInEx einige Ordner an, das dauert etwas länger.
 
+  Updates: Gibt es eine neue Version, fragt die Mod beim Spielstart ("Herunterladen", "Später",
+  "Überspringen"). Installiert wird sie beim nächsten Spielstart.
+
 2. Avatare teilen
 -----------------
-  - Eigenen Avatar teilen: Avatar wählen (siehe 3.), in eine Lobby gehen und F6 drücken.
-    Damit bestätigst du, dass du ihn verteilen darfst. Gilt danach für diese Datei immer.
+  - Eigener Avatar: wird automatisch geteilt ("Meine Avatare immer teilen" im F4-Fenster).
+    Damit bestätigst du, dass du deine Avatare verteilen darfst. Ist der Schalter aus,
+    bestätigst du jede Datei einmal mit F6 in der Lobby.
+  - Gruppenserver (schnelles Laden): Einladungscode (beginnt mit AVS1-) kopieren und im
+    F4-Fenster "Einladungscode einfügen" drücken. Wer den Server eingerichtet hat, holt den
+    Code im F4-Fenster mit "Einladungscode kopieren". Nur privat weitergeben.
   - Als Host: Neue Avatare der Mitspieler fragt eine Abfrage oben in der Mitte ab.
     Annehmen (F6) oder Ablehnen (Strg+F6), per Knopf oder Taste. Bis dahin sehen alle
     die Standardfigur; mit "Vorschau" siehst nur du ihn vorab.
-    Gleiche Dateien in deinem eigenen Avatar-Ordner und vertraute Steam-IDs
+    Avatare von Steam-Freunden, gleiche Dateien in deinem eigenen Avatar-Ordner und vertraute Steam-IDs
     (F4-Fenster, Schalter "Vertrauen") werden ohne Rückfrage freigegeben.
   - Geladene Avatare liegen in BepInEx\data\avatar-skins\cache und werden nur einmal übertragen.
   - F4: Statusfenster mit allen Mitspielern, Ladefortschritt, Freigaben und Reglern für die
@@ -63,6 +77,10 @@ Was ist das?
 
 Entfernen
 ---------
-  Den Ordner "BepInEx\plugins\AvatarSkins" löschen. Für BepInEx komplett: "winhttp.dll",
+  Windows: "AvatarSkins-Deinstallieren.bat" doppelklicken. Sie entfernt Mod, Konverter, Config
+  und Cache, fragt vor dem Löschen deiner eigenen Avatare und entfernt BepInEx nur, wenn keine
+  andere Mod es nutzt.
+  Von Hand: Die Ordner "BepInEx\plugins\AvatarSkins", "BepInEx\patchers\AvatarSkins" und
+  "AvatarSkins-Converter" löschen, dazu "BepInEx\config\avatarskins.pummelparty.cfg". Für BepInEx komplett: "winhttp.dll",
   "doorstop_config.ini", ".doorstop_version", "changelog.txt" und den Ordner "BepInEx" löschen
   und unter Linux die Startoption wieder entfernen.

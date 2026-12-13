@@ -16,6 +16,8 @@ namespace AvatarSkins
             AccessTools.FieldRefAccess<PlayerAnimation, GameObject>("hatObject");
         private static readonly AccessTools.FieldRef<PlayerAnimation, CapeController> AnimCape =
             AccessTools.FieldRefAccess<PlayerAnimation, CapeController>("capeController");
+        private static readonly AccessTools.FieldRef<PlayerAnimation, GameObject> AnimExtra =
+            AccessTools.FieldRefAccess<PlayerAnimation, GameObject>("bodyExtraObject");
         private static readonly AccessTools.FieldRef<PlayerCosmetics, GamePlayer> CosPlayer =
             AccessTools.FieldRefAccess<PlayerCosmetics, GamePlayer>("player");
         private static readonly AccessTools.FieldRef<PlayerCosmetics, GameObject> CosHat =
@@ -26,7 +28,7 @@ namespace AvatarSkins
         [HarmonyPostfix, HarmonyPatch(typeof(PlayerAnimation), nameof(PlayerAnimation.SetPlayer), typeof(GamePlayer))]
         private static void AnimSetPlayer(PlayerAnimation __instance, GamePlayer player)
         {
-            Attach(__instance, player?.Name, IsOwn(player), NetUid(player), __instance.skinnedRenderer, () => AnimHat(__instance), () => AnimCape(__instance));
+            Attach(__instance, player?.Name, IsOwn(player), NetUid(player), __instance.skinnedRenderer, () => AnimHat(__instance), () => AnimCape(__instance), () => AnimExtra(__instance));
         }
 
         /// <summary>Net user ID of the human owner (for shared avatars), -1 for bots.</summary>
@@ -63,7 +65,7 @@ namespace AvatarSkins
                     name = ZP.Net.NetSystem.MyPlayer.Name;
                 int uid = is_ai ? -1 : owner_id;
                 LobbyPreviews[anim] = (name, local, uid);
-                Attach(anim, name, local, uid, anim.skinnedRenderer, () => AnimHat(anim), () => AnimCape(anim));
+                Attach(anim, name, local, uid, anim.skinnedRenderer, () => AnimHat(anim), () => AnimCape(anim), () => AnimExtra(anim));
             }
             catch (Exception e)
             {
@@ -98,7 +100,7 @@ namespace AvatarSkins
                 if (kv.Key == null)
                     LobbyPreviews.Remove(kv.Key);
                 else
-                    Attach(kv.Key, kv.Value.Name, kv.Value.Local, kv.Value.Uid, kv.Key.skinnedRenderer, () => AnimHat(kv.Key), () => AnimCape(kv.Key));
+                    Attach(kv.Key, kv.Value.Name, kv.Value.Local, kv.Value.Uid, kv.Key.skinnedRenderer, () => AnimHat(kv.Key), () => AnimCape(kv.Key), () => AnimExtra(kv.Key));
             }
         }
 
@@ -121,8 +123,33 @@ namespace AvatarSkins
             }
         }
 
+        /// <summary>Your own game figure (last one an avatar was attached to), for debug clones.</summary>
+        internal static Component LocalOwner;
+        internal static SkinnedMeshRenderer LocalRenderer;
+
+        /// <summary>Debug (F9): another avatar instance that follows your figure's pose at an offset.</summary>
+        internal static AvatarDriver SpawnClone(string path, Vector3 offset)
+        {
+            if (LocalOwner == null || LocalRenderer == null || path == null)
+                return null;
+            var template = AvatarLibrary.Get(path, LocalRenderer.sharedMaterial);
+            if (template == null)
+                return null;
+            var inst = UnityEngine.Object.Instantiate(template.Root);
+            inst.name = "Avatar clone " + Path.GetFileNameWithoutExtension(path);
+            var driver = inst.AddComponent<AvatarDriver>();
+            driver.CloneOffset = offset;
+            inst.SetActive(true);
+            if (!driver.Init(LocalOwner, LocalOwner.transform, LocalRenderer, template, AvatarSettings.Empty, null, null, null, clone: true))
+            {
+                UnityEngine.Object.Destroy(inst);
+                return null;
+            }
+            return driver;
+        }
+
         private static void Attach(Component owner, string playerName, bool isLocal, int netUid, SkinnedMeshRenderer renderer,
-            Func<GameObject> hat, Func<Component> cape)
+            Func<GameObject> hat, Func<Component> cape, Func<GameObject> extra = null)
         {
             try
             {
@@ -140,12 +167,18 @@ namespace AvatarSkins
                     Plugin.Log.LogInfo($"no avatar for \"{AvatarAssignment.CleanName(playerName)}\"" +
                         (isLocal ? " (you; set the file with [Avatars] OwnAvatar)" : $" (expected: {AvatarAssignment.CleanName(playerName)}.vrm)"));
 
+                if (isLocal)
+                {
+                    LocalOwner = owner;
+                    LocalRenderer = renderer;
+                }
                 var existing = AvatarDriver.All.FirstOrDefault(d => d != null && d.Owner == owner);
                 string path = shared ?? (file != null ? Path.Combine(dir, file) : null);
                 var settings = SettingsFor(shared, path, isLocal, netUid);
                 if (existing != null)
                 {
-                    if (path != null && string.Equals(existing.File, path, StringComparison.OrdinalIgnoreCase) && existing.SettingsKey == settings.Encode())
+                    if (path != null && string.Equals(existing.File, path, StringComparison.OrdinalIgnoreCase) && existing.SettingsKey == settings.Encode()
+                        && existing.ConfigVersion == Plugin.ConfigVersion)
                         return;
                     existing.Release();
                     UnityEngine.Object.Destroy(existing.gameObject);
@@ -166,7 +199,7 @@ namespace AvatarSkins
                 inst.name = "Avatar " + (shared != null ? "geteilt " + AvatarAssignment.CleanName(playerName) : Path.GetFileNameWithoutExtension(file));
                 var driver = inst.AddComponent<AvatarDriver>();
                 inst.SetActive(true);
-                if (!driver.Init(owner, owner.transform, renderer, template, settings, hat, cape))
+                if (!driver.Init(owner, owner.transform, renderer, template, settings, hat, cape, extra))
                 {
                     UnityEngine.Object.Destroy(inst);
                     return;
