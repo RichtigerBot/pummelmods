@@ -85,8 +85,14 @@ namespace AvatarSkins
             Plugin.Log.LogInfo("[Perf] clones removed");
         }
 
+        /// <summary>Tools for finding converter problems: "Looks wrong" below the radial and the avatar check here. Off for normal players.</summary>
+        internal static ConfigEntry<bool> DevToolsCfg;
+        internal static bool DevTools => DevToolsCfg != null && DevToolsCfg.Value;
+
         internal static void BindConfig(ConfigFile cfg)
         {
+            DevToolsCfg = cfg.Bind("Debug", "DevTools", false,
+                "Developer tools: \"Looks wrong\" below the radial, avatar check (F9). Can be switched in the F9 window.");
             PerfKey = cfg.Bind("Debug", "PerfKey", new KeyboardShortcut(KeyCode.F9),
                 "Performance window: FPS, avatars, triangles, time in the mod, benchmark.");
         }
@@ -196,7 +202,7 @@ namespace AvatarSkins
         {
             if (!_open)
                 return;
-            var r = new Rect(10, 10, 560, 300 + 20 * _benchLines.Count);
+            var r = new Rect(10, 10, 560, 360 + 20 * _benchLines.Count);
             GUILayout.BeginArea(r, GUI.skin.box);
             var st = new GUIStyle(GUI.skin.label) { fontSize = 14, wordWrap = true };
             GUILayout.Label($"Avatar Skins – Performance ({PerfKey.Value})", new GUIStyle(st) { fontStyle = FontStyle.Bold });
@@ -235,6 +241,13 @@ namespace AvatarSkins
                 GUILayout.Label(_bench ?? "", st);
             else if (GUILayout.Button(Loc.T("Benchmark (about 45 s, keep the scene still)")))
                 StartCoroutine(Benchmark());
+            bool dev = GUILayout.Toggle(DevTools, Loc.T(" Developer tools (Looks wrong, avatar check)"));
+            if (dev != DevTools) DevToolsCfg.Value = dev;
+            // task 028
+            if (DevTools && !_benchRunning && GUILayout.Button(Loc.T(AvatarCheck.Running ? "Stop avatar check" : "Check all avatars (pictures of every menu entry)")))
+                AvatarCheck.Toggle(files.Where(f => System.IO.Path.GetFileName(System.IO.Path.GetDirectoryName(f)) != "cache").ToList());
+            if (DevTools && AvatarCheck.Status.Length > 0)
+                GUILayout.Label(AvatarCheck.Status, st);
             foreach (var l in _benchLines)
                 GUILayout.Label(l, st);
             GUILayout.EndArea();

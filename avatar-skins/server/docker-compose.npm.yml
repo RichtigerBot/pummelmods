@@ -1,7 +1,7 @@
 # Home server addition: put the store into the Nginx Proxy Manager network.
 # docker compose -f docker-compose.yml -f docker-compose.npm.yml up -d --build
 # In NPM: Proxy Host -> Forward Hostname "avatar-skins-store", Port 8080, enable SSL.
-# Custom Nginx Configuration (Advanced tab): client_max_body_size 50m;
+# Custom Nginx Configuration (Advanced tab): client_max_body_size 70m;
 services:
   store:
     container_name: avatar-skins-store

@@ -122,17 +122,22 @@ namespace AvatarSkins
             y = cy - (float)Math.Cos(a) * r;
         }
 
-        /// <summary>What a click at (px, py) (screen, y down) hits: a slice disc (diameter item), the centre disc
-        /// (diameter mid) = <see cref="HitCentre"/>, or nothing = <see cref="HitNone"/>.</summary>
-        public static int HitAt(float px, float py, int count, float cx, float cy, float r, float item, float mid)
+        /// <summary>What a click at (px, py) (screen, y down) hits: a ring segment between the hub and the outer radius
+        /// (the whole segment, no gaps), the hub = <see cref="HitCentre"/>, or nothing = <see cref="HitNone"/>.</summary>
+        public static int HitAt(float px, float py, int count, float cx, float cy, float outer, float hub)
         {
-            for (int i = 0; i < count; i++)
-            {
-                SlotCentre(i, count, cx, cy, r, out float x, out float y);
-                if ((px - x) * (px - x) + (py - y) * (py - y) <= item * item / 4)
-                    return i;
-            }
-            return (px - cx) * (px - cx) + (py - cy) * (py - cy) <= mid * mid / 4 ? HitCentre : HitNone;
+            float dx = px - cx, dy = cy - py, d2 = dx * dx + dy * dy;
+            if (d2 <= hub * hub)
+                return HitCentre;
+            return d2 <= outer * outer ? IndexAt(dx, dy, count, 0f) : HitNone;
+        }
+
+        /// <summary>True if the pointer (screen, y down) is on the radial (plus a small margin). Clicks there belong to
+        /// the menu only; clicks beside it go to the game.</summary>
+        public static bool Covers(float px, float py, float cx, float cy, float outer)
+        {
+            float reach = outer * 1.02f;
+            return (px - cx) * (px - cx) + (py - cy) * (py - cy) <= reach * reach;
         }
 
         /// <summary>Slider value (0–100) for a direction (x right, y up), clockwise from the top like VRChat's radial puppet.

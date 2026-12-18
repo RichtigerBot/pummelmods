@@ -34,7 +34,7 @@ CHUNK = 1 << 16
 class Config:
     data_dir: str
     token: str
-    max_bytes: int = 40 * 1024 * 1024
+    max_bytes: int = 60 * 1024 * 1024
     max_total: int = 5 * 1024 ** 3
     max_triangles: int = 300_000
     uploads_per_day: int = 20
@@ -48,7 +48,7 @@ class Config:
         return Config(
             data_dir=env.get("AVS_DATA", "/data"),
             token=env.get("AVS_TOKEN", ""),
-            max_bytes=num("AVS_MAX_MB", 40) * 1024 * 1024,
+            max_bytes=num("AVS_MAX_MB", 60) * 1024 * 1024,
             max_total=int(num("AVS_MAX_TOTAL_GB", 5.0, float) * 1024 ** 3),
             max_triangles=num("AVS_MAX_TRIANGLES", 300_000),
             uploads_per_day=num("AVS_UPLOADS_PER_DAY", 20),

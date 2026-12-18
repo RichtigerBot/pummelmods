@@ -8,7 +8,7 @@ applies the entries in menu order, later ones win.
 from __future__ import annotations
 
 # what the mod can switch in stage 1
-SUPPORTED = ("meshes", "slots", "shapes", "tiles", "bones", "color", "decal", "emission", "rgbmask", "matcap", "glitter",
+SUPPORTED = ("meshes", "slots", "material", "shapes", "tiles", "bones", "color", "decal", "emission", "rgbmask", "matcap", "glitter",
              "post")
 BONE_EPS = 1e-3  # local scale
 # a radial (slider, parameter 0–1) is evaluated at these values; the mod interpolates in between
@@ -96,16 +96,20 @@ def _flat(state: dict) -> dict:
         for slot, s in m.get("slots", {}).items():
             flat[("slots", mesh, slot)] = not s["hidden"]
             flat[("tiles", mesh, slot)] = (s.get("uv", 0), tuple(map(tuple, s.get("tiles", []))))
+            if s.get("material"):
+                flat[("material", mesh, slot)] = s["material"]
             flat[("color", mesh, slot)] = (round(s.get("hue", 0.0) % 1.0, 3), tuple(round(c, 3) for c in s.get("color", [1, 1, 1])[:3]),
-                                           tuple(round(c, 3) for c in s.get("adjust", [1.0, 0.0, 0.0])))
+                                           tuple(round(c, 3) for c in s.get("adjust", [1.0, 0.0, 0.0])),
+                                           round(s.get("alpha_mod", 0.0), 3))
             for i, (a, c, h) in s.get("decals", {}).items():
                 flat[("decal", mesh, f"{slot}#{i}")] = (round(a, 3), tuple(round(x, 3) for x in c), round(h % 1.0, 3))
             for i, (c, st, h) in s.get("emissions", {}).items():
                 flat[("emission", mesh, f"{slot}#{i}")] = (tuple(round(x, 3) for x in c), round(st, 3), round(h % 1.0, 3))
             for i, c in s.get("rgbmasks", {}).items():
                 flat[("rgbmask", mesh, f"{slot}#{i}")] = (tuple(round(x, 3) for x in c),)
-            for i, (c, mix) in s.get("matcaps", {}).items():
-                flat[("matcap", mesh, f"{slot}#{i}")] = (tuple(round(x, 3) for x in c), tuple(round(x, 3) for x in mix))
+            for i, (c, mix, *more) in s.get("matcaps", {}).items():
+                flat[("matcap", mesh, f"{slot}#{i}")] = (tuple(round(x, 3) for x in c), tuple(round(x, 3) for x in mix),
+                                                              round((more or [0.0])[0] % 1.0, 3), round(more[1] if len(more) > 1 else 1.0, 3))
             if "glitter" in s:
                 flat[("glitter", mesh, f"{slot}#0")] = (round(s["glitter"], 3),)
             if "post" in s:
@@ -122,10 +126,10 @@ def _flat(state: dict) -> dict:
 
 # fields of the colour/decal/emission tuples in _flat and their value when the slot has none in a state
 # (glitter and post processing have one per slot, number 0)
-FIELDS = {"color": ("hue", "tint", "adjust"), "decal": ("alpha", "color", "hue"), "emission": ("color", "strength", "hue"),
-          "rgbmask": ("color",), "matcap": ("color", "mix"), "glitter": ("brightness",), "post": ("hue", "saturation", "brightness")}
-DEFAULTS = {"color": (0.0, (1.0, 1.0, 1.0), (1.0, 0.0, 0.0)), "decal": (0.0, (1.0, 1.0, 1.0, 1.0), 0.0),
-            "emission": ((1.0, 1.0, 1.0), 0.0, 0.0), "rgbmask": ((1.0, 1.0, 1.0, 0.0),), "matcap": ((1.0, 1.0, 1.0, 1.0), (0.0, 0.0, 0.0, 0.0)),
+FIELDS = {"color": ("hue", "tint", "adjust", "alphaMod"), "decal": ("alpha", "color", "hue"), "emission": ("color", "strength", "hue"),
+          "rgbmask": ("color",), "matcap": ("color", "mix", "hue", "intensity"), "glitter": ("brightness",), "post": ("hue", "saturation", "brightness")}
+DEFAULTS = {"color": (0.0, (1.0, 1.0, 1.0), (1.0, 0.0, 0.0), 0.0), "decal": (0.0, (1.0, 1.0, 1.0, 1.0), 0.0),
+            "emission": ((1.0, 1.0, 1.0), 0.0, 0.0), "rgbmask": ((1.0, 1.0, 1.0, 0.0),), "matcap": ((1.0, 1.0, 1.0, 1.0), (0.0, 0.0, 0.0, 0.0), 0.0, 1.0),
             "glitter": (0.0,), "post": (0.0, 1.0, 1.0)}
 # key of each kind in the effects (JSON)
 EFFECT_KEY = {"color": "colors", "decal": "decals", "emission": "emissions", "rgbmask": "rgbmasks", "matcap": "matcaps",
@@ -170,6 +174,8 @@ def effects(states: list[dict]) -> tuple[list[dict], list[str]]:
                 eff.setdefault("meshes", {})[mesh] = bool(v)
             elif kind == "slots":
                 eff.setdefault("slots", {}).setdefault(mesh, {})[key] = bool(v)
+            elif kind == "material":  # the FX swaps the slot's material (name of the Unity material)
+                eff.setdefault("materials", {}).setdefault(mesh, {})[key] = v or ""
             elif kind == "tiles":  # discarded UV tiles of a slot: uv channel and [row, column] pairs
                 uv, tiles = v if v else (0, ())
                 eff.setdefault("tiles", {}).setdefault(mesh, {})[key] = {"uv": uv, "tiles": [list(t) for t in tiles]}
@@ -255,10 +261,21 @@ def _remove(eff: dict, k) -> None:
         del eff[kind]
 
 
-def drop_shared_defaults(ctrls: list[dict]) -> None:
+def _merge(into: dict, new: dict) -> None:
+    for k, v in new.items():
+        if isinstance(v, dict):
+            _merge(into.setdefault(k, {}), v)
+        else:
+            into[k] = v
+
+
+def drop_shared_defaults(ctrls: list[dict]) -> dict:
     """The mod resolves all entries from the base state, later entries win. A toggle or choice that also changes
     what another entry switches must not set it in its default value, else it always wins (Split: "Shirt" off
-    showed the hoodie, so the "Hoodie" entry had no effect). Its other values keep it where they differ."""
+    showed the hoodie, so the "Hoodie" entry had no effect). Its other values keep it where they differ.
+    Returns the dropped defaults as one effect: the state below all entries (task 028: without it nothing set a
+    blendshape or decal back when the entry was switched off again)."""
+    dropped: dict = {}
     owners: dict = {}
     for n, c in enumerate(ctrls):
         for eff in c["effects"]:
@@ -272,9 +289,12 @@ def drop_shared_defaults(ctrls: list[dict]) -> None:
         for k, v in base.items():
             if len(owners.get(k, ())) < 2:
                 continue
+            kind, mesh, key = k
+            _merge(dropped, {kind: {mesh: {key: v} if key else v}})
             for i, eff in enumerate(effs):
                 if i == d or dict(_entries(eff)).get(k) == v:
                     _remove(eff, k)
+    return dropped
 
 
 def table(menu: list[dict], params: dict[str, float], evaluate, log=print, menu_icons: dict | None = None) -> dict:
@@ -294,8 +314,8 @@ def table(menu: list[dict], params: dict[str, float], evaluate, log=print, menu_
             continue
         c["effects"] = effs
         out.append(c)
-    drop_shared_defaults(out)
+    base = drop_shared_defaults(out)
     if skipped:
         log("Expressions not in the game menu: " + ", ".join(skipped))
     icons = attach_icons(out, menu_icons or {})
-    return {"controls": out, "split": split, "icons": icons}
+    return {"controls": out, "split": split, "icons": icons, "base": base}

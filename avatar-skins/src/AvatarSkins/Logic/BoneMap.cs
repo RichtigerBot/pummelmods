@@ -98,6 +98,19 @@ namespace AvatarSkins
             ["spine"] = "neck", ["chest"] = "neck", ["upperChest"] = "neck", ["neck"] = "head",
         };
 
+        /// <summary>Forearm whose rest pose correction also applies to this bone, or null: the hand and the fingers turn with
+        /// the arm. Without it the hands of avatars built with lowered arms (A pose: Mika) hang down.</summary>
+        public static string FollowsArm(string vrmBone)
+        {
+            string side = vrmBone == null ? null : vrmBone.StartsWith("left", StringComparison.Ordinal) ? "left"
+                : vrmBone.StartsWith("right", StringComparison.Ordinal) ? "right" : null;
+            if (side == null)
+                return null;
+            string rest = vrmBone.Substring(side.Length);
+            return new[] { "Hand", "Thumb", "Index", "Middle", "Ring", "Little" }.Any(f => rest.StartsWith(f, StringComparison.Ordinal))
+                ? side + "LowerArm" : null;
+        }
+
         private static KeyValuePair<string, string> P(string a, string b) => new KeyValuePair<string, string>(a, b);
     }
 
@@ -123,6 +136,24 @@ namespace AvatarSkins
     {
         public static bool IsAvatarFile(string f) =>
             f != null && (f.EndsWith(".vrm", StringComparison.OrdinalIgnoreCase) || f.EndsWith(".glb", StringComparison.OrdinalIgnoreCase));
+
+        /// <summary>Task 024: entries of the avatar list (sorted by name); "" = the game's figure, last.</summary>
+        public static List<string> Choices(IEnumerable<string> files)
+        {
+            var list = (files ?? Enumerable.Empty<string>()).Where(IsAvatarFile)
+                .OrderBy(f => f, StringComparer.OrdinalIgnoreCase).ToList();
+            list.Add("");
+            return list;
+        }
+
+        /// <summary>True if <paramref name="file"/> is the configured own avatar (with or without extension).</summary>
+        public static bool IsCurrent(string file, string current)
+        {
+            string cur = (current ?? "").Trim();
+            if (cur.Length > 0 && !Path.HasExtension(cur))
+                cur += ".vrm";
+            return string.Equals(file ?? "", cur, StringComparison.OrdinalIgnoreCase);
+        }
 
         public static string Next(IEnumerable<string> files, string current)
         {
@@ -163,6 +194,9 @@ namespace AvatarSkins
         /// Is this your own player? The host's bots also count as local in the game; only the first local human counts.
         /// </summary>
         public static bool IsOwn(bool isLocal, bool isAi, int localHumanIndex) => isLocal && !isAi && localHumanIndex == 0;
+
+        /// <summary>First n characters plus "…" for log lines; shorter texts stay as they are (a shared "Split.vrm" threw before).</summary>
+        public static string Short(string s, int n = 12) => s == null ? "" : s.Length > n ? s.Substring(0, n) + "…" : s;
 
         /// <summary>Player name without rich text and without characters that are invalid in file names.</summary>
         public static string CleanName(string playerName)

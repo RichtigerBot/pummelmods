@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using UnityEngine;
 
 namespace AvatarSkins
@@ -70,12 +71,18 @@ namespace AvatarSkins
             public string Mesh;
             public Material[] Original;
             public string[] Slots;
+            /// <summary>Per slot: materials the menu can swap in, by Unity material name (null = none).</summary>
+            public Dictionary<string, Material>[] Variants;
         }
         private readonly List<ExprRenderer> _expr = new List<ExprRenderer>();
         private readonly HashSet<Renderer> _exprHidden = new HashSet<Renderer>();
         /// <summary>Own copies of materials whose colour the menu changes (each player has their own colours).</summary>
         private readonly List<Material> _exprMaterials = new List<Material>();
         /// <summary>Transforms the menu scales (hair styles, ears …), by name.</summary>
+        /// <summary>What an entry may have left behind is set back to these (task 028).</summary>
+        private readonly Dictionary<Material, Material> _exprSource = new Dictionary<Material, Material>();
+        private readonly Dictionary<string, HashSet<string>> _exprShapes = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+        private readonly Dictionary<string, Vector3> _exprBoneScale = new Dictionary<string, Vector3>(StringComparer.Ordinal);
         private readonly Dictionary<string, Transform> _exprBones = new Dictionary<string, Transform>(StringComparer.Ordinal);
         private ExpressionData _exprData = new ExpressionData();
         private int _boundsFrame = -1;
@@ -86,6 +93,44 @@ namespace AvatarSkins
         internal bool IsClone { get; private set; }
         /// <summary>Clone position next to the figure, in figure space.</summary>
         internal Vector3 CloneOffset;
+        /// <summary>Bounds follow the mesh every frame (showcase clone far below the figure: the fixed bounds would stay
+        /// at the figure, and a camera at the clone would cull it).</summary>
+        internal bool TrackBounds;
+        /// <summary>Task 020: showcase figure on its own: frozen in the game figure's rest pose, not parented to the figure,
+        /// does not follow its animation or visibility.</summary>
+        internal bool Standalone { get; private set; }
+        /// <summary>Facing of a standalone figure (world, horizontal).</summary>
+        internal Vector3 Front { get; private set; } = Vector3.forward;
+
+        /// <summary>Middle of the body (between hips and head), the axis to turn around; tail, wings and hair do not count.</summary>
+        internal Vector3 BodyAxis
+        {
+            get
+            {
+                if (_hips?.Av == null)
+                    return transform.position;
+                return _head?.Av != null ? (_hips.Av.position + _head.Av.position) * 0.5f : _hips.Av.position;
+            }
+        }
+
+        /// <summary>Makes this clone standalone: rest pose once, hips at <paramref name="hipsWorld"/>, no parent.</summary>
+        internal void Freeze(Vector3 hipsWorld)
+        {
+            if (!_ok || _ppRoot == null)
+                return;
+            Quaternion root = _ppRoot.rotation;
+            foreach (var l in _links) // sorted by depth: parents first
+                if (l.Av != null)
+                    l.Av.rotation = root * l.AvRest;
+            Front = Vector3.ProjectOnPlane(_ppRoot.forward, Vector3.up).sqrMagnitude > 1e-6f
+                ? Vector3.ProjectOnPlane(_ppRoot.forward, Vector3.up).normalized : Vector3.forward;
+            transform.SetParent(null, true);
+            if (_hips?.Av != null)
+                transform.position += hipsWorld - _hips.Av.position;
+            else
+                transform.position = hipsWorld;
+            Standalone = true;
+        }
 
         public bool Init(Component owner, Transform ppRoot, SkinnedMeshRenderer ppRenderer, AvatarTemplate t, AvatarSettings settings,
             Func<GameObject> hat, Func<Component> cape, Func<GameObject> extra = null, bool clone = false)
@@ -179,10 +224,11 @@ namespace AvatarSkins
                 Quaternion ppRestRot = Quaternion.LookRotation(rest.GetColumn(2), rest.GetColumn(1));
                 Quaternion avRest = rootInv * kv.Value.rotation;
                 Quaternion corr = Quaternion.identity;
-                if (BoneMap.DirectionChild.TryGetValue(kv.Key, out string child) && Has(child) && Has(kv.Key))
+                string turned = BoneMap.FollowsArm(kv.Key) ?? kv.Key;
+                if (BoneMap.DirectionChild.TryGetValue(turned, out string child) && Has(child) && Has(turned))
                 {
-                    Vector3 avDir = AvPos(child) - AvPos(kv.Key);
-                    Vector3 ppDir = PpPos(child) - PpPos(kv.Key);
+                    Vector3 avDir = AvPos(child) - AvPos(turned);
+                    Vector3 ppDir = PpPos(child) - PpPos(turned);
                     if (avDir.sqrMagnitude > 1e-8f && ppDir.sqrMagnitude > 1e-8f)
                         corr = Quaternion.FromToRotation(avDir, ppDir);
                 }
@@ -251,8 +297,18 @@ namespace AvatarSkins
                 if (m != null)
                     Destroy(m);
             _exprMaterials.Clear();
+            _exprSource.Clear();
+            _exprShapes.Clear();
+            _exprBoneScale.Clear();
             if (_exprData.IsEmpty)
                 return;
+            foreach (var e in _exprData.Controls.SelectMany(c => c.Effects).Concat(new[] { _exprData.Base }))
+                foreach (var m in e.Shapes)
+                {
+                    if (!_exprShapes.TryGetValue(m.Key, out var set))
+                        _exprShapes[m.Key] = set = new HashSet<string>(StringComparer.Ordinal);
+                    set.UnionWith(m.Value.Keys);
+                }
             var names = new HashSet<string>(StringComparer.Ordinal);
             foreach (var c in _exprData.Controls)
                 foreach (var e in c.Effects)
@@ -260,7 +316,10 @@ namespace AvatarSkins
             if (names.Count > 0)
                 foreach (var tr in GetComponentsInChildren<Transform>(true))
                     if (names.Contains(tr.name) && !_exprBones.ContainsKey(tr.name))
+                    {
                         _exprBones[tr.name] = tr;
+                        _exprBoneScale[tr.name] = tr.localScale;
+                    }
             foreach (var r in _renderers)
             {
                 if (r == null)
@@ -270,14 +329,36 @@ namespace AvatarSkins
                 for (int i = 0; i < mats.Length; i++)
                     slots[i] = mats[i] != null && t.SlotOf.TryGetValue(mats[i], out string sl) ? sl : null;
                 // materials whose colour, decals, emission, colour masks … a menu entry sets: a copy per avatar instance
+                var variants = new Dictionary<string, Material>[mats.Length];
                 for (int i = 0; i < mats.Length; i++)
-                    if (slots[i] != null && _exprData.Paints(r.gameObject.name, slots[i]))
+                {
+                    if (slots[i] == null)
+                        continue;
+                    bool paints = _exprData.Paints(r.gameObject.name, slots[i]);
+                    if (paints)
                     {
-                        mats[i] = new Material(mats[i]);
+                        var source = mats[i];
+                        mats[i] = new Material(source);
                         _exprMaterials.Add(mats[i]);
+                        _exprSource[mats[i]] = source;
                     }
+                    // swappable materials of the slot (FERN "Lace Underwear"); tile copies use their slot's
+                    string prefix = MaterialData.VariantKey(r.gameObject.name, ExpressionData.BaseSlot(slots[i]), "");
+                    foreach (var kv in t.Variants)
+                        if (kv.Key.StartsWith(prefix, StringComparison.Ordinal))
+                        {
+                            var vm = kv.Value;
+                            if (paints)
+                            {
+                                vm = new Material(vm);
+                                _exprMaterials.Add(vm);
+                                _exprSource[vm] = kv.Value;
+                            }
+                            (variants[i] ?? (variants[i] = new Dictionary<string, Material>(StringComparer.Ordinal)))[kv.Key.Substring(prefix.Length)] = vm;
+                        }
+                }
                 r.sharedMaterials = mats;
-                _expr.Add(new ExprRenderer { R = r, Mesh = r.gameObject.name, Original = mats, Slots = slots });
+                _expr.Add(new ExprRenderer { R = r, Mesh = r.gameObject.name, Original = mats, Slots = slots, Variants = variants });
             }
         }
 
@@ -298,34 +379,42 @@ namespace AvatarSkins
                 var mats = (Material[])e.Original.Clone();
                 bool changed = false;
                 for (int i = 0; i < mats.Length; i++)
-                    if (hidden != null && e.Slots[i] != null && !res.SlotVisible(e.Mesh, e.Slots[i]))
-                    {
-                        mats[i] = hidden;
-                        changed = true;
-                    }
-                for (int i = 0; i < e.Original.Length; i++)
                 {
-                    if (e.Slots[i] == null || !_exprMaterials.Contains(e.Original[i]))
+                    if (e.Slots[i] == null)
                         continue;
-                    ToonShader.ApplyColor(e.Original[i], res.ColorOf(e.Mesh, e.Slots[i]));
-                    ToonShader.ApplyDecals(e.Original[i], res.DecalsOf(e.Mesh, e.Slots[i]));
-                    ToonShader.ApplyEmissions(e.Original[i], res.EmissionsOf(e.Mesh, e.Slots[i]));
-                    ToonShader.ApplyLayers(e.Original[i], res, e.Mesh, e.Slots[i]);
+                    // swapped-in material, if a menu entry asks for one the slot has
+                    string name = res.MaterialOf(e.Mesh, e.Slots[i]);
+                    if (name != null && e.Variants[i] != null && e.Variants[i].TryGetValue(name, out var vm))
+                        mats[i] = vm;
+                    if (_exprMaterials.Contains(mats[i]))
+                    {
+                        ToonShader.RestoreMenuValues(mats[i], _exprSource.TryGetValue(mats[i], out var source) ? source : null);
+                        ToonShader.ApplyColor(mats[i], res.ColorOf(e.Mesh, e.Slots[i]));
+                        ToonShader.ApplyDecals(mats[i], res.DecalsOf(e.Mesh, e.Slots[i]));
+                        ToonShader.ApplyEmissions(mats[i], res.EmissionsOf(e.Mesh, e.Slots[i]));
+                        ToonShader.ApplyLayers(mats[i], res, e.Mesh, e.Slots[i]);
+                    }
+                    if (hidden != null && !res.SlotVisible(e.Mesh, e.Slots[i]))
+                        mats[i] = hidden;
+                    changed |= mats[i] != e.Original[i];
                 }
                 e.R.sharedMaterials = changed ? mats : e.Original;
-                if (e.R is SkinnedMeshRenderer smr && smr.sharedMesh != null && res.Shapes.TryGetValue(e.Mesh, out var shapes))
-                    foreach (var kv in shapes)
+                if (e.R is SkinnedMeshRenderer smr && smr.sharedMesh != null && _exprShapes.TryGetValue(e.Mesh, out var used))
+                {
+                    res.Shapes.TryGetValue(e.Mesh, out var shapes);
+                    foreach (string shape in used) // also those no entry sets now: back to 0
                     {
-                        int idx = smr.sharedMesh.GetBlendShapeIndex(kv.Key);
+                        int idx = smr.sharedMesh.GetBlendShapeIndex(shape);
                         if (idx >= 0)
-                            smr.SetBlendShapeWeight(idx, kv.Value);
+                            smr.SetBlendShapeWeight(idx, shapes != null && shapes.TryGetValue(shape, out float w) ? w : 0f);
                     }
+                }
             }
             foreach (var r in _exprHidden)
                 r.enabled = false;
-            foreach (var kv in res.Bones)
-                if (_exprBones.TryGetValue(kv.Key, out var tr) && tr != null)
-                    tr.localScale = Vector3.one * kv.Value;
+            foreach (var kv in _exprBones)
+                if (kv.Value != null)
+                    kv.Value.localScale = res.Bones.TryGetValue(kv.Key, out float scale) ? Vector3.one * scale : _exprBoneScale[kv.Key];
         }
 
         private static int DepthOf(Transform t)
@@ -426,6 +515,17 @@ namespace AvatarSkins
         {
             if (!_ok)
                 return;
+            if (Standalone)
+            {
+                Visible = true;
+                foreach (var r in _renderers)
+                    if (r != null && r.enabled == _exprHidden.Contains(r))
+                        r.enabled = !_exprHidden.Contains(r);
+                UpdateBounds();
+                if (_renderOptions != Plugin.RenderOptionsVersion)
+                    ApplyRenderOptions();
+                return;
+            }
             if (_ppRoot == null || _ppRenderer == null)
             {
                 Destroy(gameObject);
@@ -548,7 +648,7 @@ namespace AvatarSkins
         /// </summary>
         private void UpdateBounds()
         {
-            if (Plugin.PreciseBounds)
+            if (Plugin.PreciseBounds || TrackBounds)
             {
                 if (_boundsFixed || _boundsFrame >= 0)
                 {

@@ -23,16 +23,12 @@ namespace AvatarSkins
             return sb.ToString();
         }
 
-        /// <summary>Windows path under Wine → Unix path, for drive Z: (Wine maps it to /). Other drives: null.</summary>
-        public static string WineUnixPath(string path)
+        /// <summary>URL for winebrowser: always with drive letter (file:///Z:/home/…). winebrowser treats a URL with a
+        /// Unix path (file:///home/…) as a Windows path and hands xdg-open "file://home\user\…", which opens nothing.</summary>
+        public static string WineUrl(string path)
         {
             string p = (path ?? "").Replace('\\', '/');
-            if (p.Length >= 2 && (p[0] == 'Z' || p[0] == 'z') && p[1] == ':')
-            {
-                p = p.Substring(2);
-                return p.StartsWith("/") ? p : "/" + p;
-            }
-            return p.StartsWith("/") ? p : null;
+            return Url(p.StartsWith("/") ? "Z:" + p : p);
         }
 
         /// <summary>The mod menu opens with F4. An unmodified F4 as StatusKey would be bound twice, so it is cleared once.</summary>

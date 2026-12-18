@@ -8,7 +8,7 @@ namespace AvatarSkins
 {
     /// <summary>
     /// Opens a folder in the file manager. Windows: Application.OpenURL(file:///…).
-    /// Under Wine/Proton: winebrowser.exe with the Unix path, which hands it to xdg-open on the host
+    /// Under Wine/Proton: winebrowser.exe with the Windows path URL (file:///Z:/…), which hands the Unix path to xdg-open on the host
     /// (system file manager instead of the Wine explorer). If that fails, OpenURL as before.
     /// The way taken is logged ("Open folder: …").
     /// </summary>
@@ -51,16 +51,14 @@ namespace AvatarSkins
         internal static void Open(string dir)
         {
             string url = FolderLink.Url(dir);
-            string unix = UnderWine ? FolderLink.WineUnixPath(dir) : null;
-            if (unix == null)
+            if (!UnderWine)
             {
-                Plugin.Log.LogInfo(UnderWine
-                    ? $"Open folder: Wine, but no Z: path, OpenURL {url}"
-                    : $"Open folder: OpenURL {url}");
+                Plugin.Log.LogInfo($"Open folder: OpenURL {url}");
                 UnityEngine.Application.OpenURL(url);
                 return;
             }
-            string hostUrl = FolderLink.Url(unix);
+            // winebrowser converts the Windows path itself; a Unix path URL arrives at xdg-open garbled
+            string hostUrl = FolderLink.WineUrl(dir);
             Plugin.Log.LogInfo($"Open folder: Wine {WineVersion()}, winebrowser {hostUrl}");
             // winebrowser waits for xdg-open: run it off the main thread
             new Thread(() =>

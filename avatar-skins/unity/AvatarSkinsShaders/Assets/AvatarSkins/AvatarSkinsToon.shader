@@ -11,6 +11,7 @@ Shader "AvatarSkins/Toon"
         _Cutoff ("Alpha Cutoff (0 = off)", Range(0,1)) = 0
         // Main colour at runtime (menu, task 003): hue shift 0–1, tint, adjust = (gamma, saturation, brightness, on)
         _ASHue ("Hue Shift", Float) = 0
+        _ASAlphaMod ("Alpha Mod (Poiyomi _AlphaMod, runtime)", Range(-1,1)) = 0
         _ASTint ("Tint", Color) = (1,1,1,1)
         _ASAdjust ("Adjust (gamma, saturation, brightness, on)", Vector) = (1,0,0,0)
         // Decals drawn at runtime (menu fades and colours them); the export bakes the others
@@ -133,11 +134,19 @@ Shader "AvatarSkins/Toon"
         _Em0Color ("Emission 0 Color", Color) = (1,1,1,1)
         _Em0Params ("Emission 0 Params", Vector) = (0,0,0,0)
         _Em0Pan ("Emission 0 Pan", Vector) = (0,0,0,0)
+        _Em0MapST ("Emission 0 ST", Vector) = (1,1,0,0)
+        _Em0MaskST ("Emission 0 Mask ST", Vector) = (1,1,0,0)
+        _Em0Blink ("Emission 0 Blinking", Vector) = (1,1,0,0)
+        _Em0Light ("Emission 0 Light Based", Vector) = (1,1,0,1)
         _Em1Map ("Emission 1", 2D) = "white" {}
         _Em1Mask ("Emission 1 Mask", 2D) = "white" {}
         _Em1Color ("Emission 1 Color", Color) = (1,1,1,1)
         _Em1Params ("Emission 1 Params", Vector) = (0,0,0,0)
         _Em1Pan ("Emission 1 Pan", Vector) = (0,0,0,0)
+        _Em1MapST ("Emission 1 ST", Vector) = (1,1,0,0)
+        _Em1MaskST ("Emission 1 Mask ST", Vector) = (1,1,0,0)
+        _Em1Blink ("Emission 1 Blinking", Vector) = (1,1,0,0)
+        _Em1Light ("Emission 1 Light Based", Vector) = (1,1,0,1)
 
         // Glitter: Params = (frequency, size, brightness, surface colour), Params2 = (angle°, random, on, -),
         // Size = (min, max)
@@ -202,7 +211,7 @@ Shader "AvatarSkins/Toon"
     #endif
     }
 
-    float _ASHue;
+    float _ASHue, _ASAlphaMod;
     fixed4 _ASTint;
     float4 _ASAdjust;
 
@@ -394,6 +403,7 @@ Shader "AvatarSkins/Toon"
             UNITY_DECLARE_TEX2D_NOSAMPLER(_Em0Map); UNITY_DECLARE_TEX2D_NOSAMPLER(_Em0Mask);
             UNITY_DECLARE_TEX2D_NOSAMPLER(_Em1Map); UNITY_DECLARE_TEX2D_NOSAMPLER(_Em1Mask);
             float4 _Em0Color, _Em1Color, _Em0Params, _Em1Params, _Em0Pan, _Em1Pan;
+            float4 _Em0MapST, _Em1MapST, _Em0MaskST, _Em1MaskST, _Em0Blink, _Em1Blink, _Em0Light, _Em1Light;
 
             UNITY_DECLARE_TEX2D_NOSAMPLER(_GlitterMask);
             fixed4 _GlitterColor;
@@ -454,6 +464,14 @@ Shader "AvatarSkins/Toon"
             }
 
             float2 MatcapUV(float3 vn, float border) { return vn.xy * border + 0.5; }
+
+            // Poiyomi "Blinking" (sine between two factors) and "Light Based" (factor in the dark → in the light)
+            float Pulse(float4 blink, float4 lb, float3 light)
+            {
+                float f = lerp(blink.x, blink.y, sin((_Time.y + blink.w) * blink.z) * 0.5 + 0.5);
+                float l = dot(light, float3(0.2126, 0.7152, 0.0722)) / Exposure();
+                return f * lerp(lb.x, lb.y, saturate((l - lb.z) / max(lb.w - lb.z, 1e-4)));
+            }
 
             float3 Emission(float3 base, float2 uv, float4 c, float4 p, float4 pan, float3 map, float mask)
             {
@@ -519,6 +537,7 @@ Shader "AvatarSkins/Toon"
             {
                 fixed4 tex = UNITY_SAMPLE_TEX2D(_MainTex, i.uv) * _Color;
                 tex.rgb = MainColor(tex.rgb);
+                tex.a = saturate(tex.a + _ASAlphaMod);
                 tex.rgb = RgbMask(tex.rgb, i.uv);
                 tex.rgb = Decals(tex.rgb, i.uv);
                 if (_Cutoff > 0) clip(tex.a - _Cutoff);
@@ -547,9 +566,11 @@ Shader "AvatarSkins/Toon"
 
                 float t = _Time.x;
                 emis += Emission(base, i.uv, _Em0Color, _Em0Params, _Em0Pan,
-                                 SAMPLE(_Em0Map, i.uv + _Em0Pan.xy * t).rgb, SAMPLE(_Em0Mask, i.uv + _Em0Pan.zw * t).r);
+                                 SAMPLE(_Em0Map, i.uv * _Em0MapST.xy + _Em0MapST.zw + _Em0Pan.xy * t).rgb,
+                                 SAMPLE(_Em0Mask, i.uv * _Em0MaskST.xy + _Em0MaskST.zw + _Em0Pan.zw * t).r) * Pulse(_Em0Blink, _Em0Light, light);
                 emis += Emission(base, i.uv, _Em1Color, _Em1Params, _Em1Pan,
-                                 SAMPLE(_Em1Map, i.uv + _Em1Pan.xy * t).rgb, SAMPLE(_Em1Mask, i.uv + _Em1Pan.zw * t).r);
+                                 SAMPLE(_Em1Map, i.uv * _Em1MapST.xy + _Em1MapST.zw + _Em1Pan.xy * t).rgb,
+                                 SAMPLE(_Em1Mask, i.uv * _Em1MaskST.xy + _Em1MaskST.zw + _Em1Pan.zw * t).r) * Pulse(_Em1Blink, _Em1Light, light);
                 emis += Glitter(base, light, i.uv, n, v);
 
                 fixed4 o = fixed4(Gam(Post(col + emis)), tex.a);
@@ -598,6 +619,7 @@ Shader "AvatarSkins/Toon"
             {
                 fixed4 tex = UNITY_SAMPLE_TEX2D(_MainTex, i.uv) * _Color;
                 tex.rgb = MainColor(tex.rgb);
+                tex.a = saturate(tex.a + _ASAlphaMod);
                 tex.rgb = RgbMask(tex.rgb, i.uv);
                 tex.rgb = Decals(tex.rgb, i.uv);
                 if (_Cutoff > 0) clip(tex.a - _Cutoff);
@@ -650,6 +672,7 @@ Shader "AvatarSkins/Toon"
             {
                 fixed4 tex = UNITY_SAMPLE_TEX2D(_MainTex, i.uv) * _Color;
                 tex.rgb = MainColor(tex.rgb);
+                tex.a = saturate(tex.a + _ASAlphaMod);
                 if (_Cutoff > 0) clip(tex.a - _Cutoff);
                 fixed4 o = fixed4(Gam(Lin(_OutlineColor.rgb) * FlatLight()), 1);
                 UNITY_APPLY_FOG(i.fogCoord, o);
@@ -685,7 +708,7 @@ Shader "AvatarSkins/Toon"
 
             float4 frag(v2f i) : SV_Target
             {
-                if (_Cutoff > 0) clip(UNITY_SAMPLE_TEX2D(_MainTex, i.uv).a * _Color.a - _Cutoff);
+                if (_Cutoff > 0) clip(saturate(UNITY_SAMPLE_TEX2D(_MainTex, i.uv).a * _Color.a + _ASAlphaMod) - _Cutoff);
                 SHADOW_CASTER_FRAGMENT(i)
             }
             ENDCG

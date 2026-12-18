@@ -11,7 +11,7 @@ services:
     restart: unless-stopped
     environment:
       AVS_TOKEN: ${AVS_TOKEN:?AVS_TOKEN in server/.env setzen (mindestens 16 Zeichen)}
-      AVS_MAX_MB: ${AVS_MAX_MB:-40}
+      AVS_MAX_MB: ${AVS_MAX_MB:-60}
       AVS_MAX_TOTAL_GB: ${AVS_MAX_TOTAL_GB:-5}
       AVS_MAX_TRIANGLES: ${AVS_MAX_TRIANGLES:-300000}
       AVS_UPLOADS_PER_DAY: ${AVS_UPLOADS_PER_DAY:-20}

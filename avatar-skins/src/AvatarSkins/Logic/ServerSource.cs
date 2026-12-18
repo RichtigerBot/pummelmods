@@ -79,7 +79,7 @@ namespace AvatarSkins
                && (!_uploadNotBefore.TryGetValue(sha, out var t) || now >= t);
 
         /// <summary>Result of HEAD (200 = already there) or PUT (200/201 = stored).</summary>
-        public Outcome UploadResult(string sha, long status, double now, string error = null)
+        public Outcome UploadResult(string sha, long status, double now, string error = null, string body = null)
         {
             Outcome o;
             if (status == 200 || status == 201) o = Outcome.Done;
@@ -91,7 +91,7 @@ namespace AvatarSkins
                 case Outcome.Done:
                 case Outcome.GiveUp:
                     _uploaded.Add(sha);
-                    if (o == Outcome.GiveUp) LastError = Describe(status, error);
+                    if (o == Outcome.GiveUp) LastError = Describe(status, error, body);
                     break;
                 case Outcome.WrongToken:
                     TokenRejected = true;
@@ -99,7 +99,7 @@ namespace AvatarSkins
                     break;
                 default:
                     _uploadNotBefore[sha] = now + UploadRetry;
-                    LastError = Describe(status, error);
+                    LastError = Describe(status, error, body);
                     break;
             }
             return o;
@@ -115,8 +115,19 @@ namespace AvatarSkins
             return Outcome.RetryLater;
         }
 
-        private static string Describe(long status, string error)
-            => status == 0 ? "no connection" + (string.IsNullOrEmpty(error) ? "" : $" ({error})") : $"HTTP {status}";
+        /// <summary>"HTTP 413: larger than 40 MB" with the server's reason ({"error": "…"}). A 413 as HTML page comes
+        /// from a proxy in front of the server (e.g. nginx client_max_body_size).</summary>
+        public static string Describe(long status, string error, string body = null)
+        {
+            if (status == 0)
+                return "no connection" + (string.IsNullOrEmpty(error) ? "" : $" ({error})");
+            var m = System.Text.RegularExpressions.Regex.Match(body ?? "", "\"error\"\\s*:\\s*\"([^\"]{1,120})\"");
+            if (m.Success)
+                return $"HTTP {status}: {m.Groups[1].Value}";
+            if (status == 413 && (body ?? "").TrimStart().StartsWith("<"))
+                return "HTTP 413: too large for the proxy in front of the server";
+            return $"HTTP {status}";
+        }
 
         /// <summary>Short state for the status window.</summary>
         public string State()

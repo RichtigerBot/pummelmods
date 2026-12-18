@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using UnityEngine;
 using UnityEngine.Rendering;
 
@@ -20,8 +21,14 @@ namespace AvatarSkins
         public ExpressionData Expressions = new ExpressionData();
         /// <summary>Material → slot name used by the menu's effects.</summary>
         public Dictionary<Material, string> SlotOf = new Dictionary<Material, string>();
+        /// <summary>Materials the menu swaps onto a slot, by MaterialData.VariantKey.</summary>
+        public Dictionary<string, Material> Variants = new Dictionary<string, Material>();
+
+        /// <summary>Node that only carries the swappable materials (blender_export.VARIANT_HOLDER): not shown.</summary>
+        public const string VariantHolder = "AvatarSkinsVariants";
         /// <summary>All images of the file (menu icons are among them), by glTF image index.</summary>
         public Texture2D[] Images = new Texture2D[0];
+        public Material[] Materials = new Material[0];
 
         public Texture2D Image(int index) => index >= 0 && index < Images.Length ? Images[index] : null;
     }
@@ -61,6 +68,29 @@ namespace AvatarSkins
                 Plugin.Log.LogError($"avatar {Path.GetFileName(path)} could not be loaded: {e}");
                 return null;
             }
+        }
+
+        /// <summary>Frees a loaded avatar with its textures, materials and meshes, unless a figure wears it.</summary>
+        public static void Unload(string path)
+        {
+            if (!Cache.TryGetValue(path, out var t)
+                || AvatarDriver.All.Any(d => d != null && string.Equals(d.File, path, StringComparison.OrdinalIgnoreCase)))
+                return;
+            Cache.Remove(path);
+            if (t.Root != null)
+            {
+                foreach (var smr in t.Root.GetComponentsInChildren<SkinnedMeshRenderer>(true))
+                    UnityEngine.Object.Destroy(smr.sharedMesh);
+                foreach (var mf in t.Root.GetComponentsInChildren<MeshFilter>(true))
+                    UnityEngine.Object.Destroy(mf.sharedMesh);
+                UnityEngine.Object.Destroy(t.Root);
+            }
+            foreach (var m in t.Materials)
+                if (m != null)
+                    UnityEngine.Object.Destroy(m);
+            foreach (var tex in t.Images)
+                if (tex != null)
+                    UnityEngine.Object.Destroy(tex);
         }
 
         public static void Clear()
@@ -124,12 +154,17 @@ namespace AvatarSkins
                 mats[i] = MaterialFactory.Create(model.Materials[i], textures, gameMaterial);
                 if (mats[i] != null && model.Materials[i].Slot != null)
                     t.SlotOf[mats[i]] = model.Materials[i].Slot;
+                var mdv = model.Materials[i];
+                if (mats[i] != null && mdv.VariantName != null)
+                    t.Variants[MaterialData.VariantKey(mdv.VariantMesh, mdv.VariantSlot, mdv.VariantName)] = mats[i];
             }
+
+            t.Materials = mats;
 
             for (int i = 0; i < model.Nodes.Count; i++)
             {
                 var n = model.Nodes[i];
-                if (n.Mesh < 0)
+                if (n.Mesh < 0 || n.Name == AvatarTemplate.VariantHolder)
                     continue;
                 var md = model.Meshes[n.Mesh];
                 SkinData skin = n.Skin >= 0 ? model.Skins[n.Skin] : null;
@@ -302,6 +337,7 @@ namespace AvatarSkins
                 {
                     _invisible = new Material(ToonShader.Shader) { name = "AvatarSkins.Hidden" };
                     _invisible.SetFloat("_Cutoff", 2f);
+                    _invisible.SetOverrideTag("RenderType", RenderTags.HiddenType); // not in decal passes (023)
                     _invisible.SetFloat("_OutlineWidth", 0f);
                     _invisible.SetShaderPassEnabled("ForwardAdd", false);
                     _invisible.SetShaderPassEnabled("Always", false);

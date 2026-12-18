@@ -162,6 +162,13 @@ def renderer_names(path: str) -> dict:
     return res
 
 
+def renderer_objects(path: str) -> dict:
+    """fileID of every (Skinned)MeshRenderer in a serialized file -> fileID of its GameObject."""
+    d, objs, e = load(path)
+    return {pid: read_value(R(d, off, e), tree)["m_GameObject"]["m_PathID"]
+            for pid, (off, size, (cid, tree)) in objs.items() if cid in (137, 23) and tree is not None}
+
+
 def object_names(path: str) -> dict:
     """fileID of every GameObject in a serialized file -> its name."""
     d, objs, e = load(path)
@@ -205,6 +212,19 @@ def fbx_renderer_names(project: str, fbx_guid: str) -> dict:
             continue
         if names:
             return names
+    return {}
+
+
+def fbx_renderer_objects(project: str, fbx_guid: str) -> dict:
+    """fileID renderer -> fileID GameObject for an imported FBX; {} if the Library does not tell."""
+    library = os.path.join(project, "Library")
+    for path in artifact_candidates(library, fbx_guid):
+        try:
+            res = renderer_objects(path)
+        except Exception:  # noqa: BLE001
+            continue
+        if res:
+            return res
     return {}
 
 

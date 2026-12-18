@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using Newtonsoft.Json.Linq;
 
 namespace AvatarSkins
@@ -13,6 +14,8 @@ namespace AvatarSkins
         public readonly Dictionary<string, Dictionary<string, float>> Shapes = new Dictionary<string, Dictionary<string, float>>();
         /// <summary>Local scale per transform name (0 hides a hair style, ears …).</summary>
         public readonly Dictionary<string, float> Bones = new Dictionary<string, float>();
+        /// <summary>Material per mesh and slot: name of the Unity material the FX swaps in (FERN "Lace Underwear").</summary>
+        public readonly Dictionary<string, Dictionary<string, string>> Materials = new Dictionary<string, Dictionary<string, string>>();
         /// <summary>Main colour per mesh and slot (without the tile suffix "#t…").</summary>
         public readonly Dictionary<string, Dictionary<string, ColorSetting>> Colors = new Dictionary<string, Dictionary<string, ColorSetting>>();
         /// <summary>Decals drawn by the shader per mesh, slot and Poiyomi decal number (0–3).</summary>
@@ -45,7 +48,12 @@ namespace AvatarSkins
         {
             [RgbMasks] = new Dictionary<string, Field> { ["color"] = Rgba },
             // mix = blend amounts (replace, multiply, add, screen); a matcap the menu switches off has mix 0
-            [Matcaps] = new Dictionary<string, Field> { ["color"] = Rgba, ["mix"] = Rgba },
+            [Matcaps] = new Dictionary<string, Field> 
+            {
+                ["color"] = Rgba, ["mix"] = Rgba,
+                ["hue"] = new Field { Hue = true, Min = -100f, Max = 100f },
+                ["intensity"] = new Field { Min = 0f, Max = 100f },
+            },
             [Glitter] = new Dictionary<string, Field> { ["brightness"] = new Field { Min = 0f, Max = 100f } },
             [Post] = new Dictionary<string, Field>
             {
@@ -107,14 +115,20 @@ namespace AvatarSkins
             };
         }
 
-        /// <summary>a with the fields b sets taken from b.</summary>
-        public static FieldSetting Overlay(FieldSetting a, FieldSetting b)
+        /// <summary>a with the fields b sets taken from b. own: what that entry sets at its default (see ColorMix).</summary>
+        public static FieldSetting Overlay(FieldSetting a, FieldSetting b, FieldSetting own)
         {
             var res = new FieldSetting();
             foreach (var kv in a.Values)
                 res.Values[kv.Key] = kv.Value;
             foreach (var kv in b.Values)
-                res.Values[kv.Key] = kv.Value;
+            {
+                float[] cur = a.Get(kv.Key), was = own?.Get(kv.Key);
+                res.Values[kv.Key] = cur == null || was == null ? kv.Value
+                    : kv.Key == "color" ? ColorMix.Color(cur, was, kv.Value)
+                    : kv.Key == "hue" ? new[] { ColorMix.Hue(cur[0], was[0], kv.Value[0]) }
+                    : ColorMix.Each(cur, was, kv.Value);
+            }
             return res;
         }
     }
@@ -160,9 +174,17 @@ namespace AvatarSkins
             return d;
         }
 
-        /// <summary>a with the fields b sets taken from b.</summary>
-        public static DecalSetting Overlay(DecalSetting a, DecalSetting b)
+        /// <summary>a with the fields b sets taken from b. own: what that entry sets at its default (see ColorMix).</summary>
+        public static DecalSetting Overlay(DecalSetting a, DecalSetting b, DecalSetting own)
         {
+            if (own != null)
+                b = new DecalSetting
+                {
+                    Set = b.Set,
+                    Alpha = (a.Set & own.Set & AlphaF) != 0 ? ColorMix.Number(a.Alpha, own.Alpha, b.Alpha) : b.Alpha,
+                    Hue = (a.Set & own.Set & HueF) != 0 ? ColorMix.Hue(a.Hue, own.Hue, b.Hue) : b.Hue,
+                    Color = (a.Set & own.Set & ColorF) != 0 ? ColorMix.Color(a.Color, own.Color, b.Color) : b.Color,
+                };
             var d = new DecalSetting { Set = a.Set | b.Set, Alpha = b.Has(AlphaF) ? b.Alpha : a.Alpha, Hue = b.Has(HueF) ? b.Hue : a.Hue };
             Array.Copy(b.Has(ColorF) ? b.Color : a.Color, d.Color, 4);
             return d;
@@ -211,8 +233,16 @@ namespace AvatarSkins
             return e;
         }
 
-        public static EmissionSetting Overlay(EmissionSetting a, EmissionSetting b)
+        public static EmissionSetting Overlay(EmissionSetting a, EmissionSetting b, EmissionSetting own)
         {
+            if (own != null)
+                b = new EmissionSetting
+                {
+                    Set = b.Set,
+                    Strength = (a.Set & own.Set & StrengthF) != 0 ? ColorMix.Number(a.Strength, own.Strength, b.Strength) : b.Strength,
+                    Hue = (a.Set & own.Set & HueF) != 0 ? ColorMix.Hue(a.Hue, own.Hue, b.Hue) : b.Hue,
+                    Color = (a.Set & own.Set & ColorF) != 0 ? ColorMix.Color(a.Color, own.Color, b.Color) : b.Color,
+                };
             var e = new EmissionSetting
             {
                 Set = a.Set | b.Set, Strength = b.Has(StrengthF) ? b.Strength : a.Strength, Hue = b.Has(HueF) ? b.Hue : a.Hue,
@@ -227,9 +257,11 @@ namespace AvatarSkins
     /// sets the fields it changes (Set): "adjust" as a whole or "gamma" / "saturation" / "brightness" alone.</summary>
     public sealed class ColorSetting
     {
-        public const int HueF = 1, TintF = 2, GammaF = 4, SaturationF = 8, BrightnessF = 16, All = 31;
+        public const int HueF = 1, TintF = 2, GammaF = 4, SaturationF = 8, BrightnessF = 16, AlphaF = 32, All = 63;
         public int Set;
         public float Hue;
+        /// <summary>Poiyomi _AlphaMod: added to the texture alpha (FERN "Lenses Dark").</summary>
+        public float AlphaMod;
         public float[] Tint = { 1, 1, 1 };
         public float[] Adjust = { 1, 0, 0 };
 
@@ -258,6 +290,11 @@ namespace AvatarSkins
                     c.Adjust[i] = Math.Max(-10f, Math.Min((float)o[parts[i]], 10f));
                     c.Set |= GammaF << i;
                 }
+            if (IsNumber(o["alphaMod"]))
+            {
+                c.AlphaMod = Math.Max(-1f, Math.Min((float)o["alphaMod"], 1f));
+                c.Set |= AlphaF;
+            }
             return c;
         }
 
@@ -295,7 +332,7 @@ namespace AvatarSkins
         /// <summary>Blend for sliders: hue the short way round the colour wheel, the rest linear.</summary>
         public static ColorSetting Lerp(ColorSetting a, ColorSetting b, float t)
         {
-            var c = new ColorSetting { Set = a.Set, Hue = LerpHue(a.Hue, b.Hue, t) };
+            var c = new ColorSetting { Set = a.Set, Hue = LerpHue(a.Hue, b.Hue, t), AlphaMod = a.AlphaMod + (b.AlphaMod - a.AlphaMod) * t };
             for (int i = 0; i < 3; i++)
             {
                 c.Tint[i] = a.Tint[i] + (b.Tint[i] - a.Tint[i]) * t;
@@ -304,10 +341,25 @@ namespace AvatarSkins
             return c;
         }
 
-        /// <summary>a with the fields b sets taken from b.</summary>
-        public static ColorSetting Overlay(ColorSetting a, ColorSetting b)
+        /// <summary>a with the fields b sets taken from b. own: what that entry sets at its default (see ColorMix).</summary>
+        public static ColorSetting Overlay(ColorSetting a, ColorSetting b, ColorSetting own)
         {
-            var c = new ColorSetting { Set = a.Set | b.Set, Hue = b.Has(HueF) ? b.Hue : a.Hue };
+            if (own != null)
+            {
+                int both = a.Set & own.Set;
+                b = new ColorSetting
+                {
+                    Set = b.Set,
+                    Hue = (both & HueF) != 0 ? ColorMix.Hue(a.Hue, own.Hue, b.Hue) : b.Hue,
+                    AlphaMod = (both & AlphaF) != 0 ? ColorMix.Number(a.AlphaMod, own.AlphaMod, b.AlphaMod) : b.AlphaMod,
+                    Tint = (both & TintF) != 0 ? ColorMix.Color(a.Tint, own.Tint, b.Tint) : b.Tint,
+                    Adjust = (float[])b.Adjust.Clone(),
+                };
+                for (int i = 0; i < 3; i++)
+                    if ((both & (GammaF << i)) != 0)
+                        b.Adjust[i] = ColorMix.Number(a.Adjust[i], own.Adjust[i], b.Adjust[i]);
+            }
+            var c = new ColorSetting { Set = a.Set | b.Set, Hue = b.Has(HueF) ? b.Hue : a.Hue, AlphaMod = b.Has(AlphaF) ? b.AlphaMod : a.AlphaMod };
             Array.Copy(b.Has(TintF) ? b.Tint : a.Tint, c.Tint, 3);
             for (int i = 0; i < 3; i++)
                 c.Adjust[i] = b.Has(GammaF << i) ? b.Adjust[i] : a.Adjust[i];
@@ -328,6 +380,8 @@ namespace AvatarSkins
         public readonly List<ExpressionEffect> Effects = new List<ExpressionEffect>();
         /// <summary>Slider: parameter values (0–1, ascending) at which the effects were evaluated.</summary>
         public float[] Samples = new float[0];
+        /// <summary>Toggle/choice: VRChat parameter value of each option (for the VRChat import), empty if unknown.</summary>
+        public float[] ParamValues = new float[0];
 
         public bool IsToggle => Kind == "toggle";
         /// <summary>Slider (VRChat radial puppet): value 0–100 percent, effects interpolated between the samples.</summary>
@@ -344,6 +398,7 @@ namespace AvatarSkins
         public readonly Dictionary<string, Dictionary<string, float>> Shapes = new Dictionary<string, Dictionary<string, float>>();
 
         public readonly Dictionary<string, float> Bones = new Dictionary<string, float>();
+        public readonly Dictionary<string, Dictionary<string, string>> Materials = new Dictionary<string, Dictionary<string, string>>();
         public readonly Dictionary<string, Dictionary<string, ColorSetting>> Colors = new Dictionary<string, Dictionary<string, ColorSetting>>();
         public readonly Dictionary<string, Dictionary<string, Dictionary<int, DecalSetting>>> Decals =
             new Dictionary<string, Dictionary<string, Dictionary<int, DecalSetting>>>();
@@ -351,6 +406,9 @@ namespace AvatarSkins
             new Dictionary<string, Dictionary<string, Dictionary<int, EmissionSetting>>>();
         public readonly Dictionary<string, Dictionary<string, Dictionary<string, Dictionary<int, FieldSetting>>>> Layers =
             new Dictionary<string, Dictionary<string, Dictionary<string, Dictionary<int, FieldSetting>>>>();
+
+        /// <summary>Material name a menu entry puts on the slot (tile copies use their slot's); null if none does.</summary>
+        public string MaterialOf(string mesh, string slot) => Of(Materials, mesh, slot);
 
         /// <summary>Toon values of one kind (FieldSetting.Kinds) of a slot by number; null if no menu entry sets them.</summary>
         public Dictionary<int, FieldSetting> LayersOf(string kind, string mesh, string slot) =>
@@ -376,10 +434,13 @@ namespace AvatarSkins
     /// <summary>The avatar's in-game menu (task 003) from extras.avatarSkins.expressions.</summary>
     public sealed class ExpressionData
     {
-        public const int MaxControls = 128;
+        public const int MaxControls = 256;
         public readonly List<ExpressionControl> Controls = new List<ExpressionControl>();
         /// <summary>Icon (image index) per submenu path ("Clothes / Upper").</summary>
         public readonly Dictionary<string, int> Icons = new Dictionary<string, int>();
+
+        /// <summary>State below all entries: defaults that several entries share (task 028; empty in older files).</summary>
+        public ExpressionEffect Base = new ExpressionEffect();
 
         public bool IsEmpty => Controls.Count == 0;
 
@@ -423,11 +484,14 @@ namespace AvatarSkins
                 }
                 else if (c.Options.Length != c.Effects.Count)
                     continue;
+                else if (o["values"] is JArray pv && ReadNumbers(pv, out float[] nums) && nums.Length == c.Options.Length)
+                    c.ParamValues = nums;
                 if (c.Param.Length == 0 || c.Effects.Count < 2)
                     continue;
                 c.Default = Math.Max(0, Math.Min(c.Default, c.Count - 1));
                 d.Controls.Add(c);
             }
+            d.Base = ReadEffect(token["base"] as JObject);
             if (token["icons"] is JObject icons)
                 foreach (var p in icons.Properties())
                 {
@@ -439,6 +503,18 @@ namespace AvatarSkins
         }
 
         public const int RadialSteps = 100;
+
+        private static bool ReadNumbers(JArray vals, out float[] res)
+        {
+            res = new float[vals.Count];
+            for (int i = 0; i < vals.Count; i++)
+            {
+                if (vals[i].Type != JTokenType.Float && vals[i].Type != JTokenType.Integer && vals[i].Type != JTokenType.Boolean)
+                    return false;
+                res[i] = vals[i].Type == JTokenType.Boolean ? ((bool)vals[i] ? 1f : 0f) : (float)vals[i];
+            }
+            return true;
+        }
 
         private static bool ReadSamples(JArray vals, out float[] samples)
         {
@@ -478,6 +554,8 @@ namespace AvatarSkins
                 e.Meshes[kv.Key] = kv.Value;
             foreach (var m in near.Slots)
                 e.Slots[m.Key] = new Dictionary<string, bool>(m.Value);
+            foreach (var m in near.Materials)
+                e.Materials[m.Key] = new Dictionary<string, string>(m.Value);
             foreach (var m in lo.Shapes)
             {
                 var d = new Dictionary<string, float>();
@@ -558,7 +636,8 @@ namespace AvatarSkins
         }
 
         private static void MergeNumbered<T>(Dictionary<string, Dictionary<string, Dictionary<int, T>>> from,
-            Dictionary<string, Dictionary<string, Dictionary<int, T>>> into, Func<T, T, T> overlay)
+            Dictionary<string, Dictionary<string, Dictionary<int, T>>> into, Dictionary<string, Dictionary<string, Dictionary<int, T>>> own,
+            Func<T, T, T, T> overlay) where T : class
         {
             foreach (var m in from)
             {
@@ -569,10 +648,15 @@ namespace AvatarSkins
                     if (!ms.TryGetValue(s.Key, out var d))
                         ms[s.Key] = d = new Dictionary<int, T>();
                     foreach (var kv in s.Value)
-                        d[kv.Key] = d.TryGetValue(kv.Key, out var prev) ? overlay(prev, kv.Value) : kv.Value;
+                        d[kv.Key] = d.TryGetValue(kv.Key, out var prev) ? overlay(prev, kv.Value, Own(Own(own, m.Key, s.Key), kv.Key)) : kv.Value;
                 }
             }
         }
+
+        private static T Own<T>(Dictionary<string, Dictionary<string, T>> d, string mesh, string slot) where T : class =>
+            d != null && d.TryGetValue(mesh, out var m) && m.TryGetValue(slot, out var v) ? v : null;
+
+        private static T Own<T>(Dictionary<int, T> d, int number) where T : class => d != null && d.TryGetValue(number, out var v) ? v : null;
 
         private static int IntOr(JToken t, int fallback)
         {
@@ -602,6 +686,16 @@ namespace AvatarSkins
                         foreach (var p in so.Properties())
                             d[p.Name] = (bool?)p.Value ?? true;
                         e.Slots[m.Name] = d;
+                    }
+            if (o["materials"] is JObject materials)
+                foreach (var m in materials.Properties())
+                    if (m.Value is JObject so)
+                    {
+                        var d = new Dictionary<string, string>();
+                        foreach (var p in so.Properties())
+                            if (p.Value.Type == JTokenType.String)
+                                d[p.Name] = (string)p.Value;
+                        e.Materials[m.Name] = d;
                     }
             if (o["shapes"] is JObject shapes)
                 foreach (var m in shapes.Properties())
@@ -682,13 +776,19 @@ namespace AvatarSkins
         public static int ValueOf(ExpressionControl c, IDictionary<string, int> state) =>
             state != null && state.TryGetValue(c.Param, out int v) && v >= 0 && v < c.Count ? v : c.Default;
 
-        /// <summary>Applies the effects of all controls in menu order (later ones win).</summary>
+        /// <summary>Applies the effects of all controls: first those at their default, then the changed ones over them, each in
+        /// menu order (later ones win). So an entry nobody touched never undoes a changed one, and sliders that share a
+        /// colour (hue, saturation, brightness) work together (ColorMix).</summary>
         public ExpressionResult Resolve(IDictionary<string, int> state)
         {
             var r = new ExpressionResult();
-            foreach (var c in Controls)
+            var at = Controls.Select(c => new { Control = c, Value = ValueOf(c, state) }).ToList();
+            var steps = new[] { new { Effect = Base, Own = (ExpressionEffect)null } }
+                .Concat(at.Where(x => x.Value == x.Control.Default).Select(x => new { Effect = EffectAt(x.Control, x.Value), Own = (ExpressionEffect)null }))
+                .Concat(at.Where(x => x.Value != x.Control.Default).Select(x => new { Effect = EffectAt(x.Control, x.Value), Own = EffectAt(x.Control, x.Control.Default) }));
+            foreach (var step in steps)
             {
-                var e = EffectAt(c, ValueOf(c, state));
+                ExpressionEffect e = step.Effect, own = step.Own;
                 foreach (var kv in e.Meshes)
                     r.Meshes[kv.Key] = kv.Value;
                 foreach (var m in e.Slots)
@@ -700,20 +800,29 @@ namespace AvatarSkins
                 }
                 foreach (var kv in e.Bones)
                     r.Bones[kv.Key] = kv.Value;
+                foreach (var m in e.Materials)
+                {
+                    if (!r.Materials.TryGetValue(m.Key, out var d))
+                        r.Materials[m.Key] = d = new Dictionary<string, string>();
+                    foreach (var kv in m.Value)
+                        d[kv.Key] = kv.Value;
+                }
                 foreach (var m in e.Colors)
                 {
                     if (!r.Colors.TryGetValue(m.Key, out var d))
                         r.Colors[m.Key] = d = new Dictionary<string, ColorSetting>();
                     foreach (var kv in m.Value)
-                        d[kv.Key] = d.TryGetValue(kv.Key, out var old) ? ColorSetting.Overlay(old, kv.Value) : kv.Value;
+                        d[kv.Key] = d.TryGetValue(kv.Key, out var old) ? ColorSetting.Overlay(old, kv.Value, Own(own?.Colors, m.Key, kv.Key)) : kv.Value;
                 }
-                MergeNumbered(e.Decals, r.Decals, DecalSetting.Overlay);
-                MergeNumbered(e.Emissions, r.Emissions, EmissionSetting.Overlay);
+                MergeNumbered(e.Decals, r.Decals, own?.Decals, DecalSetting.Overlay);
+                MergeNumbered(e.Emissions, r.Emissions, own?.Emissions, EmissionSetting.Overlay);
                 foreach (var kv in e.Layers)
                 {
                     if (!r.Layers.TryGetValue(kv.Key, out var into))
                         r.Layers[kv.Key] = into = new Dictionary<string, Dictionary<string, Dictionary<int, FieldSetting>>>();
-                    MergeNumbered(kv.Value, into, FieldSetting.Overlay);
+                    Dictionary<string, Dictionary<string, Dictionary<int, FieldSetting>>> was = null;
+                    own?.Layers.TryGetValue(kv.Key, out was);
+                    MergeNumbered(kv.Value, into, was, FieldSetting.Overlay);
                 }
                 foreach (var m in e.Shapes)
                 {

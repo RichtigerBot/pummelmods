@@ -55,8 +55,12 @@ def load_unity_yaml(path: str) -> dict[int, tuple[int, dict]]:
 
 
 def read_guid(meta_path: str) -> str | None:
-    with open(meta_path, encoding="utf-8", errors="ignore") as f:
-        m = re.search(r"^guid: (\w+)", f.read(), re.M)
+    """None without a meta file (task 018, Vampi Quest: a prefab Unity never imported)."""
+    try:
+        with open(meta_path, encoding="utf-8", errors="ignore") as f:
+            m = re.search(r"^guid: (\w+)", f.read(), re.M)
+    except OSError:
+        return None
     return m.group(1) if m else None
 
 
@@ -89,7 +93,7 @@ def textures_by_name(paths, near: str) -> dict[str, str]:
 class GuidIndex:
     """guid -> path for all files below an Assets folder."""
 
-    def __init__(self, assets_dir: str, exts=(".mat", ".anim", ".controller", ".asset", ".fbx", ".prefab") + IMAGE_EXTS):
+    def __init__(self, assets_dir: str, exts=(".mat", ".anim", ".controller", ".asset", ".blendtree", ".fbx", ".prefab", ".shader") + IMAGE_EXTS):
         self.paths: dict[str, str] = {}
         for meta in glob.glob(os.path.join(assets_dir, "**", "*.meta"), recursive=True):
             target = meta[:-5]
@@ -115,6 +119,9 @@ class Material:
     colors: dict[str, tuple[float, float, float, float]]
     textures: dict[str, str | None]  # property -> guid
     tex_st: dict = field(default_factory=dict)  # property -> [scale x, scale y, offset x, offset y]
+    keywords: frozenset = frozenset()  # enabled shader keywords (Standard/VRChat Mobile: _EMISSION)
+    shader: str | None = None  # guid of the shader
+    tags: dict = field(default_factory=dict)  # stringTagMap
 
     @staticmethod
     def from_doc(doc: dict) -> "Material":
@@ -137,7 +144,10 @@ class Material:
             sc, of = v.get("m_Scale") or {}, v.get("m_Offset") or {}
             return [float(sc.get("x", 1)), float(sc.get("y", 1)), float(of.get("x", 0)), float(of.get("y", 0))]
 
-        return Material(doc.get("m_Name", ""), floats, colors, textures, {k: st(v) for k, v in texenvs.items()})
+        kw = str(doc.get("m_ShaderKeywords") or "").split() + [str(k) for k in doc.get("m_ValidKeywords") or []]
+        return Material(doc.get("m_Name", ""), floats, colors, textures, {k: st(v) for k, v in texenvs.items()},
+                        frozenset(kw), ref_guid(doc.get("m_Shader")),
+                        {str(k): str(v) for k, v in (doc.get("stringTagMap") or {}).items()})
 
     @staticmethod
     def load(path: str) -> "Material":
@@ -149,6 +159,7 @@ class Material:
 
 
 _TILE = re.compile(r"^_UDIMDiscardRow(\d)_(\d)(?:_.+)?$")
+_DISSOLVE_TILE = re.compile(r"^_UVTileDissolveAlpha_Row(\d)_(\d)(?:_.+)?$")
 
 
 def discarded_tiles(floats: dict[str, float], suffix: str | None = None) -> list[tuple[int, int]]:
@@ -172,9 +183,45 @@ def discarded_tiles(floats: dict[str, float], suffix: str | None = None) -> list
     return sorted(tiles)
 
 
-def fully_dissolved(floats: dict[str, float]) -> bool:
+def tile_dissolve_on(floats: dict[str, float]) -> bool:
+    """Poiyomi "UV Tile Dissolve" with "Discard Tiles at Max": clothes are switched by dissolving their UV tile."""
+    on = [v for k, v in floats.items() if re.match(r"^_EnableDissolve(?:_.+)?$", k)]
+    return (not on or max(on) >= 0.5) and floats.get("_UVTileDissolveEnabled", 0) >= 0.5 and floats.get("_UVTileDissolveDiscardAtMax", 1) >= 0.5
+
+
+def dissolved_tiles(floats: dict[str, float], suffix: str | None = None) -> list[tuple[int, int]]:
+    """Tiles (row, column) UV Tile Dissolve removes. The variant with the material's suffix decides, else the plain
+    property; the shader drops them above 0.999."""
+    if not tile_dissolve_on(floats):
+        return []
+    tiles = set()
+    for r, c in {(int(m.group(1)), int(m.group(2))) for k in floats if (m := _DISSOLVE_TILE.match(k))}:
+        base = f"_UVTileDissolveAlpha_Row{r}_{c}"
+        if floats.get(f"{base}_{suffix}", floats.get(base, 0.0)) > 0.99:
+            tiles.add((r, c))
+    return sorted(tiles)
+
+
+def hidden_tiles(floats: dict[str, float], suffix: str | None, animated) -> tuple[int, list[tuple[int, int]]]:
+    """(uv channel, tiles) hidden by UDIM discard and UV Tile Dissolve. One slot has one channel: if both are on with
+    different ones, the one the FX animates counts."""
+    uv, uv_d = int(floats.get("_UDIMDiscardUV", 0)), int(floats.get("_UVTileDissolveUV", 0))
+    a, b = discarded_tiles(floats, suffix), dissolved_tiles(floats, suffix)
+    if not tile_dissolve_on(floats):
+        return uv, a
+    if floats.get("_EnableUDIMDiscardOptions", 0) < 0.5:
+        return uv_d, b
+    if uv == uv_d:
+        return uv, sorted(set(a) | set(b))
+    return (uv_d, b) if any(_DISSOLVE_TILE.match(k) for k in animated) else (uv, a)
+
+
+def fully_dissolved(floats: dict[str, float], masked: bool = False) -> bool:
     """Poiyomi dissolve fully dissolved (e.g. _DissolveAlpha_FishnetArm = 1). Only if dissolve is switched on
-    (_EnableDissolve, also an animated copy with suffix); materials without the toggle count as switched on."""
+    (_EnableDissolve, also an animated copy with suffix); materials without the toggle count as switched on.
+    masked: the material has a dissolve mask, so only a part goes (Astrid's feet inside her shoes) and the rest stays."""
+    if masked:
+        return False
     enables = [v for k, v in floats.items() if re.match(r"^_EnableDissolve(?:_.+)?$", k)]
     if enables and max(enables) < 0.5:
         return False
@@ -191,11 +238,14 @@ class Curve:
     path: str
     attribute: str
     keys: list[tuple[float, float]]
+    step: bool = False  # object references (material swaps): a key holds until the next one
 
     def at(self, t: float | None) -> float:
         """Value at time t; None = end."""
         if not self.keys:
             return 0.0
+        if self.step and t is not None:
+            return next((v for k, v in reversed(self.keys) if k <= t + 1e-6), self.keys[0][1])
         if t is None or t >= self.keys[-1][0]:
             return self.keys[-1][1]
         if t <= self.keys[0][0]:
@@ -204,6 +254,23 @@ class Curve:
             if t0 <= t <= t1:
                 return v0 if t1 == t0 else v0 + (v1 - v0) * (t - t0) / (t1 - t0)
         return self.keys[-1][1]
+
+
+# Material swaps (m_PPtrCurves on m_Materials.Array.data[i]) as numbers in the float results: 1-based index into
+# MATERIAL_REFS (guids). Blends of two swaps are rounded (Unity switches object references without blending).
+MATERIAL_REFS: list[str] = []
+MATERIAL_SLOT_ATTR = re.compile(r"^m_Materials\.Array\.data\[(\d+)\]$")
+
+
+def material_ref(guid: str) -> float:
+    if guid not in MATERIAL_REFS:
+        MATERIAL_REFS.append(guid)
+    return float(MATERIAL_REFS.index(guid) + 1)
+
+
+def material_guid(value: float) -> str | None:
+    i = int(round(value)) - 1
+    return MATERIAL_REFS[i] if 0 <= i < len(MATERIAL_REFS) else None
 
 
 @dataclass
@@ -230,6 +297,18 @@ class Clip:
                 if isinstance(v, dict) and "x" in v:
                     keys.append((float(k["time"]), float(v["x"])))
             curves.append(Curve(str(sc.get("path", "")), "m_LocalScale.x", keys))
+        # material swaps (FERN "Lace Underwear": Underwear 1.mat → Underwear.mat)
+        for pc in doc.get("m_PPtrCurves", []) or []:
+            attr = str(pc.get("attribute", ""))
+            if not MATERIAL_SLOT_ATTR.match(attr):
+                continue
+            keys = []
+            for k in pc.get("curve", []) or []:
+                v = k.get("value")
+                if isinstance(v, dict) and v.get("guid"):
+                    keys.append((float(k.get("time", 0)), material_ref(str(v["guid"]))))
+            if keys:
+                curves.append(Curve(str(pc.get("path", "")), attr, keys, step=True))
         return Clip(doc.get("m_Name", ""), curves)
 
     @staticmethod
@@ -251,14 +330,40 @@ class Clip:
 IF, IFNOT, GREATER, LESS, EQUALS, NOTEQUAL = 1, 2, 3, 4, 6, 7
 
 
+def _is_swap(key) -> bool:
+    return isinstance(key, tuple) and bool(MATERIAL_SLOT_ATTR.match(key[1]))
+
+
 def blend(a: dict, b: dict, w: float) -> dict:
     """Linear blend of two result dicts (w=0 → a, w=1 → b); missing keys taken from the other."""
     out = {}
     for k in set(a) | set(b):
-        if k in a and k in b:
+        if k in a and k in b and _is_swap(k):
+            out[k] = b[k] if w >= 0.5 else a[k]  # an index into MATERIAL_REFS: nothing lies between two materials
+        elif k in a and k in b:
             out[k] = a[k] + (b[k] - a[k]) * w
         else:
             out[k] = a.get(k, b.get(k))
+    return out
+
+
+def add_weighted(parts: list[tuple[float, dict]]) -> dict:
+    """Direct blend tree: Unity adds the children's values times their weights, so a sibling that sets the same property
+    to 0 does not cancel the one that sets it to 1 (Gemini, Rosary: black/white swaps). Scales are averaged instead,
+    for material swaps the last child that is on counts."""
+    out: dict = {}
+    total: dict = {}
+    for w, values in parts:
+        for k, v in values.items():
+            if _is_swap(k):
+                if w > 0.5:
+                    out[k] = v
+                continue
+            out[k] = out.get(k, 0.0) + w * v
+            if k[1].startswith("m_LocalScale"):
+                total[k] = total.get(k, 0.0) + w
+    for k, w in total.items():
+        out[k] /= w
     return out
 
 
@@ -288,9 +393,11 @@ class Controller:
     """Evaluates an animator controller for fixed parameter values (final state after settling), including
     VRChat's built-in parameters and avatar parameter drivers of the states it passes."""
 
-    def __init__(self, docs: dict[int, tuple[int, dict]], clip_loader):
+    def __init__(self, docs: dict[int, tuple[int, dict]], clip_loader, docs_loader=None):
         self.docs = docs
+        self.docs_loader = docs_loader  # guid -> documents of an asset file with blend trees or clips | None
         self.clip_loader = clip_loader  # guid -> Clip | None
+        self._own_clips: dict[tuple, Clip] = {}
         ctrl = next(doc for cls, doc in docs.values() if cls == 91)
         self.layers = ctrl.get("m_AnimatorLayers", []) or []
         self.defaults = {}
@@ -344,7 +451,7 @@ class Controller:
         path = self.layer_path(layer, params)
         return path[-1] if path else None
 
-    def layer_path(self, layer: dict, params: dict, start: dict | None = None) -> list[dict]:
+    def layer_path(self, layer: dict, params: dict, start: dict | None = None, steps: int = 16) -> list[dict]:
         """States the layer passes through until it settles (last = final state). Without start from the entry,
         with start from that state (a running animator: exit transitions then lead back to the entry)."""
         sm = self._obj(layer.get("m_StateMachine"))
@@ -353,7 +460,7 @@ class Controller:
         any_trs = [self._obj(r) for r in sm.get("m_AnyStateTransitions", []) or []]
         state = start if start is not None else self._resolve_state(sm, params)
         path = [state] if state is not None else []
-        for _ in range(16):
+        for _ in range(steps):
             nxt = None
             for tr in any_trs:
                 if tr and self._conds_ok(tr, params):
@@ -404,51 +511,65 @@ class Controller:
                 x = d0 if s1 == s0 else d0 + (x - s0) / (s1 - s0) * (d1 - d0)
             params[name] = x
 
-    def _motion_values(self, motion_ref, params: dict, speed: float, time_param: str | None) -> dict:
+    @staticmethod
+    def _sample(clip: "Clip", params: dict, speed: float, time_param: str | None) -> dict:
+        if time_param is not None:
+            return clip.sample(max(0.0, min(1.0, params.get(time_param, 0.0))))
+        return clip.sample(None if speed >= 0 else 0.0)
+
+    def _motion_values(self, motion_ref, params: dict, speed: float, time_param: str | None, docs: dict | None = None) -> dict:
+        """docs: the file the reference stands in (the controller itself, or an asset file with blend trees: Ember)."""
+        docs = self.docs if docs is None else docs
         guid = ref_guid(motion_ref)
         if guid:
             clip = self.clip_loader(guid)
-            if clip is None:
+            if clip:
+                return self._sample(clip, params, speed, time_param)
+            docs = self.docs_loader(guid) if self.docs_loader else None
+            if not docs:
                 return {}
-            if time_param is not None:
-                return clip.sample(max(0.0, min(1.0, params.get(time_param, 0.0))))
-            return clip.sample(None if speed >= 0 else 0.0)
-        tree = self._obj(motion_ref)
-        if not tree:
+
+        def values(ref, sp):
+            return self._motion_values(ref, params, sp, time_param, docs)
+        fid = int((motion_ref or {}).get("fileID") or 0) if isinstance(motion_ref, dict) else 0
+        cls, tree = docs.get(fid, (None, None))
+        if cls == 74:  # clip stored inside the controller file (VRCFury, merged controllers)
+            key = (id(docs), fid)
+            if key not in self._own_clips:
+                self._own_clips[key] = Clip.from_doc(tree)
+            return self._sample(self._own_clips[key], params, speed, time_param)
+        if not tree or cls != 206:
             return {}
         # motion time (normalized time of the state) applies to every clip in the tree
         children = tree.get("m_Childs", []) or []
         btype = int(tree.get("m_BlendType", 0))
         result: dict = {}
         if btype == 4:  # Direct
-            for ch in children:
-                w = params.get(ch.get("m_DirectBlendParameter"), 0.0)
-                if w > 0.5:
-                    result.update(self._motion_values(ch.get("m_Motion"), params, _child_speed(speed, ch), time_param))
-            return result
+            parts = [(params.get(ch.get("m_DirectBlendParameter"), 0.0), ch) for ch in children]
+            return add_weighted([(w, values(ch.get("m_Motion"), _child_speed(speed, ch))) for w, ch in parts if w > 0])
         if btype == 0 and children:  # 1D: linear between the two neighbours
             v = params.get(tree.get("m_BlendParameter"), 0.0)
             kids = sorted(children, key=lambda ch: float(ch.get("m_Threshold", 0)))
             ths = [float(ch.get("m_Threshold", 0)) for ch in kids]
             if v <= ths[0]:
-                return self._motion_values(kids[0].get("m_Motion"), params, _child_speed(speed, kids[0]), time_param)
+                return values(kids[0].get("m_Motion"), _child_speed(speed, kids[0]))
             if v >= ths[-1]:
-                return self._motion_values(kids[-1].get("m_Motion"), params, _child_speed(speed, kids[-1]), time_param)
+                return values(kids[-1].get("m_Motion"), _child_speed(speed, kids[-1]))
             for i in range(len(kids) - 1):
                 if ths[i] <= v <= ths[i + 1]:
                     w = 0.0 if ths[i + 1] == ths[i] else (v - ths[i]) / (ths[i + 1] - ths[i])
-                    a = self._motion_values(kids[i].get("m_Motion"), params, _child_speed(speed, kids[i]), time_param)
-                    b = self._motion_values(kids[i + 1].get("m_Motion"), params, _child_speed(speed, kids[i + 1]), time_param)
+                    a = values(kids[i].get("m_Motion"), _child_speed(speed, kids[i]))
+                    b = values(kids[i + 1].get("m_Motion"), _child_speed(speed, kids[i + 1]))
                     return blend(a, b, w)
         if children:  # 2D etc.: first child
-            return self._motion_values(children[0].get("m_Motion"), params, _child_speed(speed, children[0]), time_param)
+            return values(children[0].get("m_Motion"), _child_speed(speed, children[0]))
         return result
 
     def settle(self, overrides: dict | None = None, rounds: int = 8, changed=None) -> dict:
         """Parameter values after the parameter drivers of all passed states have run (until nothing changes)."""
         return self._settle(overrides, rounds, changed)[0]
 
-    def _settle(self, overrides: dict | None, rounds: int = 8, changed=None) -> tuple[dict, list | None]:
+    def _settle(self, overrides: dict | None, rounds: int = 8, changed=None, keep=()) -> tuple[dict, list | None]:
         """(params, final state per layer or None = from the entry with these params).
         Loading runs from the entry and may pass states whose drivers switch menu parameters off (Split: the shirt
         layer passes "shirt on" with Shirt=0 and its driver sets Hoodie=0). VRChat then restores the saved menu
@@ -456,10 +577,13 @@ class Controller:
         changed: parameters the user switched afterwards, in this order (one by one, like clicks in the menu), so
         switching the shirt on turns the hoodie off instead of the restored hoodie winning."""
         want = dict(overrides or {})
+        start = {k: v for k, v in want.items() if k in keep}  # internal parameters: set once, then the drivers decide
         changed = [k for k in dict.fromkeys(changed or ()) if k in want]
         params = dict(self.defaults)
         params.update(VRC_BUILTIN)
         params.update(want)
+        for k in start:
+            del want[k]
         for _ in range(rounds):
             before = dict(params)
             for layer in self.layers:
@@ -477,18 +601,21 @@ class Controller:
             for _ in range(rounds):
                 before = (dict(params), [id(s) for s in states])
                 for i, layer in enumerate(self.layers):
-                    path = self.layer_path(layer, params, start=states[i]) if states[i] is not None else []
-                    for state in path[1:]:
-                        for d in self.drivers(state):
-                            self.apply_driver(params, d)
-                    if path:
+                    # state by state: the driver of a state decides where the next transition leads (Ember: "Jacket"
+                    # switches "Dress" off; without that the layer runs in circles between both and ends at the dress)
+                    for _ in range(16):
+                        path = self.layer_path(layer, params, start=states[i], steps=1) if states[i] is not None else []
+                        if len(path) < 2:
+                            break
                         states[i] = path[-1]
+                        for d in self.drivers(states[i]):
+                            self.apply_driver(params, d)
                 if (params, [id(s) for s in states]) == before:
                     break
         return params, states
 
-    def evaluate(self, overrides: dict | None = None, changed=None) -> dict[tuple[str, str], float]:
-        params, states = self._settle(overrides, changed=changed)
+    def evaluate(self, overrides: dict | None = None, changed=None, keep=()) -> dict[tuple[str, str], float]:
+        params, states = self._settle(overrides, changed=changed, keep=keep)
         values: dict[tuple[str, str], float] = {}
         for i, layer in enumerate(self.layers):
             state = states[i] if states is not None else self.layer_state(layer, params)

@@ -204,7 +204,7 @@ namespace AvatarSkins
                     UnityEngine.Object.Destroy(inst);
                     return;
                 }
-                Plugin.Log.LogInfo($"avatar {(shared != null ? "(shared) " + file.Substring(0, 12) + "…" : file)} for {AvatarAssignment.CleanName(playerName)}{(isLocal ? " (you)" : "")} on {owner.GetType().Name} ({owner.gameObject.name}).");
+                Plugin.Log.LogInfo($"avatar {(shared != null ? "(shared) " + AvatarAssignment.Short(file) : file)} for {AvatarAssignment.CleanName(playerName)}{(isLocal ? " (you)" : "")} on {owner.GetType().Name} ({owner.gameObject.name}).");
             }
             catch (Exception e)
             {

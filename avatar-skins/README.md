@@ -47,6 +47,11 @@
 Avatars converted with 0.8.0 or later carry their VRChat expressions menu. In the game:
 
 - **R** (or the right stick button) opens and closes the radial menu, like in VRChat. Mouse: click an entry, click the centre or right click to go back, Esc closes. Controller: left stick points, A chooses, B goes back. Submenus and the creator's icons are kept.
+- Left of the radial stands your avatar: drag to turn it, mouse wheel to zoom at the pointer, drag with the right button to move the view, double click for the whole avatar.
+- The button below the radial sets all entries of your avatar back to default; one more click undoes that, as long as you have not changed anything since.
+- Developer tools (off by default, switch them on in the F9 window or with `[Debug] DevTools`): **Looks wrong** (below the radial) notes that the avatar or the last used entry does not look like in VRChat, with a picture and an optional description. The notes stay on your PC (`BepInEx/data/avatar-reports/`), nothing is sent; they help to find converter problems.
+- **Import VRChat settings** (mod menu, expressions) takes the values you last used for this avatar in VRChat (`LocalAvatarData`, searched automatically or set with `[Avatars] VRChatData`). If several VRChat uploads of the avatar fit, choose the file (date, Windows or Linux) above the button; the newest is the default.
+- Right of the radial is the list of all your avatars: click one to wear it, click the header to fold the list (remembered). The search field finds avatars by name (Enter wears the first hit, Esc clears it), avatars with a star come first. The dots below change the colours of the menu.
 - Toggles and choices switch parts, clothes and variants. Sliders (VRChat radial puppets): hold the mouse button on the ring and turn, the mouse wheel changes by 1 %, or turn the left stick.
 - What can be switched: objects and material slots on/off, blendshapes, bone scales, UV tiles, and with the toon shader also colour (hue, tint, saturation, brightness), decals, emission, colour masks (makeup, freckles), matcaps (sclera, stockings, latex), glitter and post processing (grayscale, brightness).
 - Choices are saved per avatar (in `<Avatar>.json` next to the VRM) and synced like the other avatar settings, so the other players see the same state.
@@ -79,7 +84,7 @@ Running the server (Docker, Python standard library only):
     cp env.example .env            # set AVS_TOKEN (openssl rand -hex 24), limits if needed
     docker compose up -d --build   # listens on 127.0.0.1:8091
 
-Behind Nginx Proxy Manager: also `-f docker-compose.npm.yml` (set `NPM_NETWORK` in `.env`), proxy host to `avatar-skins-store` port 8080 with SSL, and in the *Advanced* tab `client_max_body_size 50m;` (uploads are up to 40 MB). Limits: `AVS_MAX_MB` (40), `AVS_MAX_TOTAL_GB` (5), `AVS_MAX_TRIANGLES` (300000), `AVS_UPLOADS_PER_DAY` (20 per Steam ID), avatars nobody downloaded for `AVS_KEEP_DAYS` (90) are deleted. Tests: `python3 -m unittest server/test_server.py`.
+Behind Nginx Proxy Manager: also `-f docker-compose.npm.yml` (set `NPM_NETWORK` in `.env`), proxy host to `avatar-skins-store` port 8080 with SSL, and in the *Advanced* tab `client_max_body_size 70m;` (uploads are up to 60 MB). Limits: `AVS_MAX_MB` (60), `AVS_MAX_TOTAL_GB` (5), `AVS_MAX_TRIANGLES` (300000), `AVS_UPLOADS_PER_DAY` (20 per Steam ID), avatars nobody downloaded for `AVS_KEEP_DAYS` (90) are deleted. Tests: `python3 -m unittest server/test_server.py`.
 
 ### Settings per avatar
 A file with the same name next to the VRM, e.g. `Split.json`:
@@ -95,9 +100,12 @@ All fields are optional; missing ones come from the local config. The values app
 
 | Section | Keys |
 |---|---|
-| `[Avatars]` | `Enabled`, `Language` (auto/en/de), `Folder`, `OwnAvatar`, `Assignment` (e.g. `PlayerOne=Split.vrm; PlayerTwo=Other.vrm`), `Scale`, `FitTo` (head/hips), `HideHat`, `HideCape`, `HideExtras`, `Shader` (auto/toon/game/Standard), `Glitter`, `Outline`, `Brightness` (0.65), `Shading` (0.35), `ToggleKey` (F8), `CycleKey` (F7), `RadialKey` (R), `RadialPad` (on), `CastShadows` (on), `ExtraLights` (on), `PreciseBounds` (off) |
-| `[Sync]` | `Enabled`, `MaxMB` (40), `MaxTriangles` (300000), `Shared`, `ApproveKey` (F6), `RejectKey` (Ctrl+F6), `AllowChangesInMatch`, `PreviewBeforeApproval`, `TrustedSteamIDs`, `AlwaysShare` (on), `ApproveFriends` (on), `StatusKey` (F4), `SourceUrl`, `SourceToken`, `ServerHint` (on) |
+| `[Avatars]` | `Enabled`, `Language` (auto/en/de), `Folder`, `OwnAvatar`, `Assignment` (e.g. `PlayerOne=Split.vrm; PlayerTwo=Other.vrm`), `Scale`, `FitTo` (head/hips), `HideHat`, `HideCape`, `HideExtras`, `Shader` (auto/toon/game/Standard), `Glitter`, `Outline`, `Brightness` (0.65), `Shading` (0.35), `ToggleKey` (F8), `CycleKey` (F7), `RadialKey` (R), `RadialPad` (on), `RadialShowcase` (on, your avatar large next to the radial), `RadialShowcaseLight` (0.5, brightness of that preview), `RadialListOpen` (on, avatar list unfolded), `RadialTheme` (Lagoon/Violet/Ember/Graphite), `RadialFavourites` (avatars with a star, separated by `|`), `RadialAnimation` (on), `AutoLoadout` (on, game preset A when joining a lobby), `VRChatData` (LocalAvatarData folder for the VRChat import, empty = search), `CastShadows` (on), `ExtraLights` (on), `PreciseBounds` (off) |
+| `[Sync]` | `Enabled`, `MaxMB` (60), `MaxTriangles` (300000), `Shared`, `ApproveKey` (F6), `RejectKey` (Ctrl+F6), `AllowChangesInMatch`, `PreviewBeforeApproval`, `TrustedSteamIDs`, `AlwaysShare` (on), `ApproveFriends` (on), `StatusKey` (F4), `SourceUrl`, `SourceToken`, `ServerHint` (on) |
 | `[Update]` | `Check` (on), `Skip` (version not to ask for again) |
+| `[Debug]` | `PerfKey` (F9), `PerfLogEvery` (0 = off; seconds between rows of a performance CSV), `DevTools` (off) |
+
+For converter work, F9 (in the lobby, with developer tools on) has **Check all avatars**: it takes pictures of every menu entry of every avatar into `BepInEx/data/avatar-check/`; `tools/check_report.py` turns them into an overview of entries that change nothing.
 
 Configs from versions up to 0.4.9 used German key names; they are migrated automatically on first start (`src/AvatarSkins/Logic/ConfigCompat.cs`). Old German fields in the per-avatar JSON files are still read.
 

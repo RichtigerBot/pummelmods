@@ -2,6 +2,7 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using Newtonsoft.Json.Linq;
 using UnityEngine;
 
@@ -88,6 +89,21 @@ namespace AvatarSkins
 
         internal static void Reset() => Write(new Dictionary<string, int>());
 
+        private static readonly ResetUndo _resetUndo = new ResetUndo();
+
+        private static Dictionary<string, int> Changed() => Data(out _)?.Clean(State());
+
+        /// <summary>What the button below the radial does now.</summary>
+        internal static ResetUndo.Action ResetAction() => _resetUndo.For(OwnPath, Changed());
+
+        /// <summary>All entries of the own avatar back to default, or that reset undone.</summary>
+        internal static void ResetOrUndo()
+        {
+            var state = _resetUndo.Run(OwnPath, Changed());
+            if (state != null)
+                Write(state);
+        }
+
         /// <summary>Shows a value on the own avatar without saving it (slider while dragging); Set saves it.</summary>
         internal static void Preview(ExpressionControl c, int value)
         {
@@ -150,6 +166,76 @@ namespace AvatarSkins
             }
         }
 
+        private static string _importStatus;
+        private static List<VrcLocalData.Candidate> _vrcFiles;
+        private static string _vrcFilesFor;
+        private static float _vrcFilesAt;
+        private static string _vrcChosen; // file picked in the menu, null = the best one
+
+        /// <summary>VRChat files that fit the own avatar; searched again after 30 s or for another avatar.</summary>
+        private static List<VrcLocalData.Candidate> VrcFiles(ExpressionData data, bool fresh = false)
+        {
+            string own = OwnPath;
+            if (fresh || _vrcFiles == null || _vrcFilesFor != own || UnityEngine.Time.realtimeSinceStartup - _vrcFilesAt > 30f)
+            {
+                if (_vrcFilesFor != own)
+                    _vrcChosen = null;
+                var folders = VrcLocalData.Folders(Plugin.VrchatDataCfg.Value,
+                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), BepInEx.Paths.GameRootPath,
+                    Environment.GetEnvironmentVariable("HOME"));
+                try { _vrcFiles = VrcLocalData.FindAll(data, folders); }
+                catch (Exception e) { _vrcFiles = new List<VrcLocalData.Candidate>(); Plugin.Log.LogWarning("VRChat files: " + e.Message); }
+                if (_vrcFiles.Count == 0)
+                    Plugin.Log.LogInfo("VRChat import: nothing found in " + string.Join("; ", folders.ToArray()));
+                _vrcFilesFor = own;
+                _vrcFilesAt = UnityEngine.Time.realtimeSinceStartup;
+            }
+            return _vrcFiles;
+        }
+
+        private static int ChosenIndex(List<VrcLocalData.Candidate> files)
+        {
+            int i = _vrcChosen == null ? -1 : files.FindIndex(c => c.File == _vrcChosen);
+            return i < 0 ? 0 : i;
+        }
+
+        /// <summary>Task 021: menu values from VRChat's LocalAvatarData (the file that fits the avatar best).</summary>
+        internal static void ImportVrchat()
+        {
+            try
+            {
+                var data = Data(out string reason);
+                if (data == null)
+                {
+                    _importStatus = reason;
+                    return;
+                }
+                var files = VrcFiles(data, true);
+                if (files.Count == 0)
+                {
+                    _importStatus = Loc.T("No VRChat settings found for this avatar.");
+                    return;
+                }
+                var pick = files[ChosenIndex(files)];
+                string file = pick.File;
+                var values = pick.Values;
+                var r = VrcLocalData.ToState(data, values);
+                var state = new Dictionary<string, int>(State());
+                foreach (var kv in r.State)
+                    state[kv.Key] = kv.Value;
+                Write(state);
+                _importStatus = Loc.F("{0} of {1} entries taken from VRChat ({2}).", r.Matched, data.Controls.Count,
+                    File.GetLastWriteTime(file).ToString("yyyy-MM-dd HH:mm"));
+                Plugin.Log.LogInfo($"VRChat import: {file}: {r.Matched}/{data.Controls.Count}" +
+                    (r.Unmatched.Count > 0 ? ", values without option: " + string.Join(", ", r.Unmatched.ToArray()) : ""));
+            }
+            catch (Exception e)
+            {
+                _importStatus = e.Message;
+                Plugin.Log.LogWarning("VRChat import: " + e);
+            }
+        }
+
         internal static IEnumerable Items()
         {
             yield return new Dictionary<string, object>
@@ -169,6 +255,25 @@ namespace AvatarSkins
             {
                 yield return new Dictionary<string, object> { ["Kind"] = "Info", ["Section"] = section, ["Label"] = reason };
                 yield break;
+            }
+            yield return new Dictionary<string, object>
+            {
+                ["Kind"] = "Button", ["Section"] = section, ["Label"] = Loc.T("Import VRChat settings"),
+                ["Detail"] = _importStatus ?? Loc.T("Takes the values you last used for this avatar in VRChat (LocalAvatarData)."),
+                ["Run"] = (Action)ImportVrchat,
+            };
+            var vrcFiles = VrcFiles(data);
+            if (vrcFiles.Count > 1) // several uploads of this avatar: the player picks which one
+            {
+                var labels = vrcFiles.Select(f => f.Label).ToArray();
+                yield return new Dictionary<string, object>
+                {
+                    ["Kind"] = "Choice", ["Section"] = section, ["Label"] = Loc.T("VRChat file"),
+                    ["Detail"] = Loc.T("Several VRChat uploads fit this avatar. Newest first; pick the one you wore."),
+                    ["Options"] = labels,
+                    ["Get"] = (Func<int>)(() => ChosenIndex(vrcFiles)),
+                    ["Set"] = (Action<int>)(v => _vrcChosen = vrcFiles[Math.Max(0, Math.Min(v, vrcFiles.Count - 1))].File),
+                };
             }
             foreach (var c in data.Controls)
             {

@@ -53,6 +53,8 @@ namespace AvatarSkins
         public float[] Color = { 1, 1, 1, 1 };
         public string AlphaMode = "OPAQUE";
         public float AlphaCutoff = 0.5f;
+        /// <summary>BLEND that also writes depth (extras.avatarSkinsZWrite = alpha limit), 0 = plain blending.</summary>
+        public float ZWriteCutoff;
         public bool DoubleSided;
         /// <summary>Toon shader values, null if none.</summary>
         public ToonData Toon;
@@ -62,6 +64,12 @@ namespace AvatarSkins
         public ColorSetting RuntimeColor;
         /// <summary>Decals the shader draws (extras.avatarSkinsDecals), null if baked into the texture.</summary>
         public DecalData RuntimeDecals;
+        /// <summary>Material the menu swaps onto a slot (extras.avatarSkinsVariant): mesh, slot and Unity material name;
+        /// null if it is an ordinary material.</summary>
+        public string VariantMesh, VariantSlot, VariantName;
+
+        /// <summary>Key of a swapped-in material: mesh, slot (without tile suffix) and material name.</summary>
+        public static string VariantKey(string mesh, string slot, string name) => mesh + "\n" + slot + "\n" + name;
     }
 
     /// <summary>
@@ -238,6 +246,7 @@ namespace AvatarSkins
                 Name = (string)m["name"] ?? "",
                 AlphaMode = (string)m["alphaMode"] ?? "OPAQUE",
                 AlphaCutoff = (float?)m["alphaCutoff"] ?? 0.5f,
+                ZWriteCutoff = Math.Max(0f, Math.Min(0.99f, (float?)m["extras"]?["avatarSkinsZWrite"] ?? 0f)),
                 DoubleSided = (bool?)m["doubleSided"] ?? false,
             };
             var pbr = m["pbrMetallicRoughness"] as JObject;
@@ -250,6 +259,13 @@ namespace AvatarSkins
             md.Slot = (string)m["extras"]?["avatarSkinsSlot"];
             md.RuntimeColor = ColorSetting.FromJson(m["extras"]?["avatarSkinsColor"]);
             md.RuntimeDecals = DecalData.FromJson(m["extras"]?["avatarSkinsDecals"]);
+            if (m["extras"]?["avatarSkinsVariant"] is JObject v && v["mesh"]?.Type == JTokenType.String
+                && v["slot"]?.Type == JTokenType.String && v["name"]?.Type == JTokenType.String)
+            {
+                md.VariantMesh = (string)v["mesh"];
+                md.VariantSlot = (string)v["slot"];
+                md.VariantName = (string)v["name"];
+            }
             return md;
         }
 

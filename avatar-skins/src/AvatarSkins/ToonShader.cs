@@ -53,6 +53,7 @@ namespace AvatarSkins
         }
 
         private static Texture2D Tex(Texture2D[] textures, int i) => i >= 0 && i < textures.Length ? textures[i] : null;
+        private static Vector4 V4(params float[] v) => new Vector4(v[0], v[1], v[2], v[3]);
         private static Color C(float[] c) => new Color(c[0], c[1], c[2], c.Length > 3 ? c[3] : 1);
 
         private static void SetTex(Material m, string prop, Texture2D[] textures, int i)
@@ -61,7 +62,34 @@ namespace AvatarSkins
             m.SetTexture(prop, t != null ? t : Texture2D.whiteTexture);
         }
 
-        /// <summary>Main colour at runtime (menu colours): hue, tint, colour adjust.</summary>
+        private static readonly string[] MenuColors = { "_ASTint", "_ASDecal0Color", "_ASDecal1Color", "_ASDecal2Color", "_ASDecal3Color",
+            "_Em0Color", "_Em1Color", "_Em2Color", "_Em3Color", "_ASRgb0Color", "_ASRgb1Color", "_ASRgb2Color", "_ASRgb3Color",
+            "_Matcap0Color", "_Matcap1Color", "_Matcap2Color", "_Matcap3Color" };
+        private static readonly string[] MenuVectors = { "_ASAdjust", "_ASDecal0Params", "_ASDecal1Params", "_ASDecal2Params", "_ASDecal3Params",
+            "_Em0Params", "_Em1Params", "_Em2Params", "_Em3Params", "_Matcap0Mix", "_Matcap1Mix", "_Matcap2Mix", "_Matcap3Mix",
+            "_Matcap0Params", "_Matcap1Params", "_Matcap2Params", "_Matcap3Params",
+            "_Matcap0Params2", "_Matcap1Params2", "_Matcap2Params2", "_Matcap3Params2",
+            "_GlitterParams", "_ASPost" };
+        private static readonly string[] MenuFloats = { "_ASHue", "_ASAlphaMod" };
+
+        /// <summary>Everything the menu can set on a material (Apply… below) back to the avatar's values: an entry that was
+        /// switched off again may leave a value nobody else sets (task 028).</summary>
+        public static void RestoreMenuValues(Material m, Material original)
+        {
+            if (m == null || original == null)
+                return;
+            foreach (string p in MenuColors)
+                if (original.HasProperty(p))
+                    m.SetColor(p, original.GetColor(p));
+            foreach (string p in MenuVectors)
+                if (original.HasProperty(p))
+                    m.SetVector(p, original.GetVector(p));
+            foreach (string p in MenuFloats)
+                if (original.HasProperty(p))
+                    m.SetFloat(p, original.GetFloat(p));
+        }
+
+        /// <summary>Main colour at runtime (menu colours): hue, tint, colour adjust, alpha mod.</summary>
         public static void ApplyColor(Material m, ColorSetting c)
         {
             if (m == null || c == null)
@@ -77,6 +105,8 @@ namespace AvatarSkins
                     adj[i] = c.Adjust[i];
             adj.w = 1f;
             m.SetVector("_ASAdjust", adj);
+            if (c.Has(ColorSetting.AlphaF))
+                m.SetFloat("_ASAlphaMod", c.AlphaMod);
         }
 
         /// <summary>Menu values for the decals the shader draws (by Poiyomi number); others stay.</summary>
@@ -137,6 +167,18 @@ namespace AvatarSkins
                             m.SetColor($"_Matcap{k}Color", C(c));
                         if (mc.Get("mix") is float[] mix)
                             m.SetVector($"_Matcap{k}Mix", new Vector4(mix[0], mix[1], mix[2], mix[3]));
+                        if (mc.Get("hue") is float[] mh)
+                        {
+                            var p2 = m.GetVector($"_Matcap{k}Params2");
+                            p2.y = mh[0];
+                            m.SetVector($"_Matcap{k}Params2", p2);
+                        }
+                        if (mc.Get("intensity") is float[] mi)
+                        {
+                            var p1 = m.GetVector($"_Matcap{k}Params");
+                            p1.x = mi[0];
+                            m.SetVector($"_Matcap{k}Params", p1);
+                        }
                     }
             }
             var gl = res.LayersOf(FieldSetting.Glitter, mesh, slot);
@@ -210,16 +252,17 @@ namespace AvatarSkins
                 ApplyColor(m, md.RuntimeColor);
             if (md.RuntimeDecals != null)
                 SetupDecals(m, md.RuntimeDecals, textures);
-            m.SetFloat("_Cutoff", md.AlphaMode == "MASK" ? md.AlphaCutoff : 0f);
+            m.SetFloat("_Cutoff", md.AlphaMode == "MASK" ? md.AlphaCutoff : md.AlphaMode == "BLEND" ? md.ZWriteCutoff : 0f);
             m.SetFloat("_Cull", md.DoubleSided ? 0f : 2f);
             if (md.AlphaMode == "BLEND")
             {
                 // semi-transparent (Poiyomi Fade/Transparent/TransClipping): alpha blending, drawn after opaque geometry
                 m.SetFloat("_SrcBlend", (float)UnityEngine.Rendering.BlendMode.SrcAlpha);
                 m.SetFloat("_DstBlend", (float)UnityEngine.Rendering.BlendMode.OneMinusSrcAlpha);
-                m.SetFloat("_ZWrite", 0f);
+                // with depth the parts of one mesh hide each other as in VRChat (Rosary: iris in front of the eye's white)
+                m.SetFloat("_ZWrite", md.ZWriteCutoff > 0f ? 1f : 0f);
                 m.SetOverrideTag("RenderType", "Transparent");
-                m.renderQueue = 3000;
+                m.renderQueue = md.ZWriteCutoff > 0f ? 2990 : 3000;
                 m.SetShaderPassEnabled("Always", false); // outline would draw an opaque hull around it
             }
             else if (md.AlphaMode == "MASK")
@@ -268,8 +311,12 @@ namespace AvatarSkins
                 SetTex(m, $"_Em{i}Mask", textures, e.Mask);
                 m.SetColor($"_Em{i}Color", C(e.Color));
                 m.SetVector($"_Em{i}Params", new Vector4(e.Strength, e.BaseColor ? 1 : 0, 1, e.Hue));
-            // glTF V is flipped: invert movement in V
-                m.SetVector($"_Em{i}Pan", new Vector4(e.Pan[0], -e.Pan[1], e.MaskPan[0], -e.MaskPan[1]));
+                // the mesh has Unity's V direction again (Coords.Uvs): move and tile like Poiyomi
+                m.SetVector($"_Em{i}Pan", V4(e.Pan[0], e.Pan[1], e.MaskPan[0], e.MaskPan[1]));
+                m.SetVector($"_Em{i}MapST", V4(e.MapSt));
+                m.SetVector($"_Em{i}MaskST", V4(e.MaskSt));
+                m.SetVector($"_Em{i}Blink", V4(e.Blink));
+                m.SetVector($"_Em{i}Light", V4(e.LightBased));
             }
             m.SetVector("_ASEmIndex", emIdx);
             if (t.Glitter != null)

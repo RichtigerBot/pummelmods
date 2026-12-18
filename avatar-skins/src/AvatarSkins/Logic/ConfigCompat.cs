@@ -52,6 +52,7 @@ namespace AvatarSkins
         {
             new KeyValuePair<string, string>("Avatare", "Wechseln"),
             new KeyValuePair<string, string>("Sync", "SteamProbe"),
+            new KeyValuePair<string, string>("Debug", "PerfLogSeconds"), // 0.8.0: 10 for everyone, now "PerfLogEvery" = 0
         };
 
         public static Rename? Find(string section, string key)
