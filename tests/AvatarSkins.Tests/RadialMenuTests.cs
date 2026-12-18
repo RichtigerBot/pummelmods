@@ -16,6 +16,17 @@ public class RadialMenuTests
         "{'name': 'Outfit', 'path': 'Clothes', 'param': 'Outfit', 'kind': 'choice', 'options': ['–', 'Jacket', 'Dress'], 'default': 0, 'effects': [{}, {}, {}]}";
 
     [Fact]
+    public void Clicks_on_the_radial_stay_in_the_menu()
+    {
+        // centre 500/400, outer radius 250 plus margin
+        Assert.True(RadialMenu.Covers(500, 400, 500, 400, 250));       // centre
+        Assert.True(RadialMenu.Covers(500, 400 - 250, 500, 400, 250)); // outer edge of the top segment
+        Assert.True(RadialMenu.Covers(754, 400, 500, 400, 250));       // inside the margin
+        Assert.False(RadialMenu.Covers(800, 400, 500, 400, 250));      // beside the menu: the game gets the click
+        Assert.False(RadialMenu.Covers(10, 10, 500, 400, 250));
+    }
+
+    [Fact]
     public void Paths_become_submenus_and_choices_list_their_values()
     {
         var root = RadialMenu.Build(Data(Toggle("Horns"), Toggle("Hat", "Clothes / Head"), Outfit), "FERN");
@@ -83,13 +94,16 @@ public class RadialMenuTests
     [Fact]
     public void Clicks_hit_slices_the_centre_or_nothing()
     {
-        // 4 slices, radius 100 around (500, 400), discs 60 wide, centre 80 wide; screen y down
-        Assert.Equal(0, RadialMenu.HitAt(500, 300, 4, 500, 400, 100, 60, 80)); // top
-        Assert.Equal(1, RadialMenu.HitAt(620, 410, 4, 500, 400, 100, 60, 80)); // right, slightly off
-        Assert.Equal(2, RadialMenu.HitAt(500, 500, 4, 500, 400, 100, 60, 80)); // bottom
-        Assert.Equal(RadialMenu.HitCentre, RadialMenu.HitAt(510, 390, 4, 500, 400, 100, 60, 80));
-        Assert.Equal(RadialMenu.HitNone, RadialMenu.HitAt(570, 330, 4, 500, 400, 100, 60, 80)); // between slices
-        Assert.Equal(RadialMenu.HitNone, RadialMenu.HitAt(900, 400, 4, 500, 400, 100, 60, 80));
+        // 4 segments around (500, 400), hub radius 40, outer radius 130; screen y down
+        Assert.Equal(0, RadialMenu.HitAt(500, 300, 4, 500, 400, 130, 40)); // top
+        Assert.Equal(1, RadialMenu.HitAt(620, 410, 4, 500, 400, 130, 40)); // right, slightly off
+        Assert.Equal(2, RadialMenu.HitAt(500, 500, 4, 500, 400, 130, 40)); // bottom
+        Assert.Equal(3, RadialMenu.HitAt(400, 400, 4, 500, 400, 130, 40)); // left
+        Assert.Equal(RadialMenu.HitCentre, RadialMenu.HitAt(510, 390, 4, 500, 400, 130, 40));
+        Assert.Equal(0, RadialMenu.HitAt(555, 340, 4, 500, 400, 130, 40)); // whole segment, no gap to the next
+        Assert.Equal(1, RadialMenu.HitAt(565, 345, 4, 500, 400, 130, 40));
+        Assert.Equal(RadialMenu.HitNone, RadialMenu.HitAt(900, 400, 4, 500, 400, 130, 40));
+        Assert.Equal(RadialMenu.HitNone, RadialMenu.HitAt(500, 300, 0, 500, 400, 130, 40)); // empty menu
     }
 
     private const string Chest =

@@ -21,7 +21,7 @@ namespace AvatarSkins
         public bool? HideHat, HideCape;
         /// <summary>In-game menu state (task 003): parameter → value index; null = all defaults.</summary>
         public Dictionary<string, int> Expr;
-        public const int MaxExpr = 128;
+        public const int MaxExpr = 256;
 
         public static readonly AvatarSettings Empty = new AvatarSettings();
 

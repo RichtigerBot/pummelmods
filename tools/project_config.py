@@ -40,12 +40,16 @@ class Overrides:
     def __init__(self):
         self.materials: dict[int, dict[int, str | None]] = {}
         self.blendshapes: dict[int, dict[int, float]] = {}
+        self.names: dict[int, str] = {}  # GameObject fileID -> m_Name set by a prefab or scene ("Hair 1")
+        self.removed: set[int] = set()  # GameObjects and components a prefab or scene deleted
 
     def merge(self, other: "Overrides"):
         for fid, m in other.materials.items():
             self.materials.setdefault(fid, {}).update(m)
         for fid, b in other.blendshapes.items():
             self.blendshapes.setdefault(fid, {}).update(b)
+        self.names.update(other.names)
+        self.removed |= other.removed
 
     def targets(self) -> set[int]:
         return set(self.materials) | set(self.blendshapes)
@@ -132,6 +136,13 @@ class Project:
                 own.materials.setdefault(fid, {})[int(mm.group(1))] = ref_guid(m.get("objectReference"))
             elif sm:
                 own.blendshapes.setdefault(fid, {})[int(sm.group(1))] = float(m.get("value") or 0)
+            elif path == "m_Name" and m.get("value"):
+                own.names[fid] = str(m.get("value"))
+        mod = inst.get("m_Modification") or {}
+        for ref in (mod.get("m_RemovedGameObjects") or []) + (mod.get("m_RemovedComponents") or inst.get("m_RemovedComponents") or []):
+            fid = self.map_to_fbx(ref_guid(ref) or src, int(ref.get("fileID", 0) or 0), fbx_guid) if isinstance(ref, dict) else None
+            if fid is not None:
+                own.removed.add(fid)
         res.merge(own)
         return res
 
@@ -229,6 +240,12 @@ class Unpacked:
         self.mesh_guid: dict[int, str | None] = {}
         self.ov = Overrides()
         self.inactive: list[str] = []
+        # renderers that are off in the scene (task 028): the menu may switch them on; same fields as above
+        self.off_names: dict[int, str] = {}
+        self.off_ov = Overrides()
+        # renderer -> {"parents": paths of the objects above it, "off": inactive ones of them and itself, "disabled": bool}
+        self.scene: dict[int, dict] = {}
+        self._chain: dict[int, list] = {}
         gos = self._hierarchy(docs, root_go)
         for fid, (cls, d) in docs.items():
             if cls != 137 or not isinstance(d, dict):
@@ -237,16 +254,21 @@ class Unpacked:
             if go not in gos:
                 continue
             name = str(docs.get(go, (0, {}))[1].get("m_Name") or fid)
-            if not gos[go] or not int(d.get("m_Enabled", 1) or 0):
+            enabled = bool(int(d.get("m_Enabled", 1) or 0))
+            chain = self._chain[go]
+            self.scene[fid] = {"parents": [p for p, _ in chain[:-1]], "off": [p for p, on in chain if not on],
+                               "disabled": not enabled}
+            names, ov = self.names, self.ov
+            if not gos[go] or not enabled:
                 self.inactive.append(name)
-                continue
-            self.names[fid] = name
-            self.mesh_guid[fid] = ref_guid(d.get("m_Mesh"))
-            self.ov.materials[fid] = {i: ref_guid(m) for i, m in enumerate(d.get("m_Materials") or [])}
-            self.ov.blendshapes[fid] = {i: float(w) for i, w in enumerate(d.get("m_BlendShapeWeights") or []) if w}
+                names, ov = self.off_names, self.off_ov
+            else:
+                self.mesh_guid[fid] = ref_guid(d.get("m_Mesh"))
+            names[fid] = name
+            ov.materials[fid] = {i: ref_guid(m) for i, m in enumerate(d.get("m_Materials") or [])}
+            ov.blendshapes[fid] = {i: float(w) for i, w in enumerate(d.get("m_BlendShapeWeights") or []) if w}
 
-    @staticmethod
-    def _hierarchy(docs: dict, root_go: int) -> dict[int, bool]:
+    def _hierarchy(self, docs: dict, root_go: int) -> dict[int, bool]:
         """GameObject -> active (including parents), for root_go and all descendants. The avatar root itself counts as
         active: creators often save a scene with one avatar variant switched off, which says nothing about its parts."""
         tr_of_go = {}
@@ -254,17 +276,20 @@ class Unpacked:
             if cls == 4 and isinstance(d, dict):
                 tr_of_go[int((d.get("m_GameObject") or {}).get("fileID", 0) or 0)] = fid
         res = {}
-        stack = [(root_go, True)]
+        stack = [(root_go, True, [])]
         while stack:
-            go, parent_active = stack.pop()
+            go, parent_active, above = stack.pop()
             if go in res or go not in docs:
                 continue
             active = parent_active and (go == root_go or bool(int(docs[go][1].get("m_IsActive", 1) or 0)))
             res[go] = active
+            chain = [] if go == root_go else above + [((above[-1][0] + "/" if above else "") + str(docs[go][1].get("m_Name") or ""),
+                                                       bool(int(docs[go][1].get("m_IsActive", 1) or 0)))]
+            self._chain[go] = chain
             tr = docs.get(tr_of_go.get(go), (0, {}))[1]
             for ch in tr.get("m_Children") or []:
                 cd = docs.get(int(ch.get("fileID", 0) or 0), (0, {}))[1]
-                stack.append((int((cd.get("m_GameObject") or {}).get("fileID", 0) or 0), active))
+                stack.append((int((cd.get("m_GameObject") or {}).get("fileID", 0) or 0), active, chain))
         return res
 
 
@@ -303,11 +328,83 @@ def name_similarity(unity_mat: str | None, fbx_slot: str) -> float:
     return difflib.SequenceMatcher(None, a, b).ratio() if a and b else 0.0
 
 
+def xxh64(data: bytes) -> int:
+    """xxHash64 with seed 0 (Unity's hash for ids inside imported files)."""
+    mask = (1 << 64) - 1
+    p1, p2, p3 = 11400714785074694791, 14029467366897019727, 1609587929392839161
+    p4, p5 = 9650029242287828579, 2870177450012600261
+    rot = lambda x, b: ((x << b) | (x >> (64 - b))) & mask  # noqa: E731
+    word = lambda k, size: int.from_bytes(data[k:k + size], "little")  # noqa: E731
+    step = lambda acc, w: rot((acc + w * p2) & mask, 31) * p1 & mask  # noqa: E731
+    n, i = len(data), 0
+    if n >= 32:
+        v = [(p1 + p2) & mask, p2, 0, -p1 & mask]
+        while i + 32 <= n:
+            for k in range(4):
+                v[k] = step(v[k], word(i + 8 * k, 8))
+            i += 32
+        h = (rot(v[0], 1) + rot(v[1], 7) + rot(v[2], 12) + rot(v[3], 18)) & mask
+        for x in v:
+            h = ((h ^ step(0, x)) * p1 + p4) & mask
+    else:
+        h = p5
+    h = (h + n) & mask
+    while i + 8 <= n:
+        h = (rot(h ^ step(0, word(i, 8)), 27) * p1 + p4) & mask
+        i += 8
+    if i + 4 <= n:
+        h = (rot(h ^ (word(i, 4) * p1 & mask), 23) * p2 + p3) & mask
+        i += 4
+    while i < n:
+        h = rot(h ^ (data[i] * p5 & mask), 11) * p1 & mask
+        i += 1
+    h = (h ^ (h >> 33)) * p2 & mask
+    h = (h ^ (h >> 29)) * p3 & mask
+    return h ^ (h >> 32)
+
+
+def _file_id(text: str) -> int:
+    h = xxh64(text.encode("utf-8"))
+    return h - (1 << 64) if h >> 63 else h
+
+
+def mesh_file_id(name: str) -> int:
+    """fileID Unity gives the mesh of that name inside an imported FBX (signed 64 bit)."""
+    return _file_id(f"Type:Mesh->{name}0")
+
+
+def renderer_file_id(name: str) -> int:
+    """fileID of the renderer on the object of that name directly below the FBX root (prefab instances refer to it)."""
+    return _file_id(f"Type:SkinnedMeshRenderer->//RootNode/root/{name}/SkinnedMeshRenderer0")
+
+
+def object_file_id(name: str) -> int:
+    """fileID of the GameObject of that name directly below the FBX root."""
+    return _file_id(f"Type:GameObject->//RootNode/root/{name}0")
+
+
+def mesh_ids(fbx: str, meshes) -> dict[int, str]:
+    """m_Mesh fileID -> mesh name: the computed ids, and the numbers older projects keep in the .meta file."""
+    res = {}
+    try:
+        with open(fbx + ".meta", encoding="utf-8", errors="ignore") as f:
+            text = f.read()
+        for fid, name in re.findall(r"^    (43\d{5}): (.+)$", text, re.M) + \
+                re.findall(r"first:\s+43: (-?\d+)\s+second: (.+)", text):
+            name = name.strip().strip("'\"")
+            if name in meshes:
+                res[int(fid)] = name
+    except OSError:
+        pass
+    res.update({mesh_file_id(m): m for m in meshes})
+    return res
+
+
 def assign_targets(ov: Overrides, slots: dict[str, list[str]], shapes: dict[str, int], mat_name,
-                   names: dict[int, str] | None = None) -> dict[str, int]:
+                   names: dict[int, str] | None = None, fixed: dict[int, str] | None = None) -> dict[str, int]:
     """Override target (fileID) per mesh name. Same object name first, else scoring by equal material
-    names per slot and matching slot/blendshape count."""
-    scores = []
+    names per slot and matching slot/blendshape count. fixed: fileID -> mesh name known for certain."""
+    scores = [(1000, 0.0, fid, mesh) for fid, mesh in (fixed or {}).items() if mesh in slots]
     for fid, n in (names or {}).items():
         for mesh in slots:
             if norm(mesh) == norm(n):
@@ -394,7 +491,9 @@ def build_config(root: str, avatar: str | int | None = None, name: str | None = 
     c = cands[0]
     desc = c["descriptor"] or {}
     names: dict[int, str] = {}
+    object_names: dict[int, str] = {}  # renderer fileID -> object name in the avatar, if renamed there
     inactive: list[str] = []
+    scene_state: dict[int, dict] = {}
     if c["instance"] is not None:
         inst = pr.docs(c["file"])[c["instance"]][1]
         src = ref_guid(inst.get("m_SourcePrefab"))
@@ -407,6 +506,8 @@ def build_config(root: str, avatar: str | int | None = None, name: str | None = 
         # which renderer is which: the real object names from Unity's import, if the Library has them
         from unity_library import fbx_renderer_names  # noqa: PLC0415
         names = fbx_renderer_names(root, fbx_guid)
+        from unity_library import fbx_renderer_objects  # noqa: PLC0415
+        object_names = {r: ov.names[g] for r, g in fbx_renderer_objects(root, fbx_guid).items() if g in ov.names}
     else:
         up = Unpacked(pr.docs(c["file"]), c["gameobject"])
         counts: dict[str, int] = {}
@@ -426,15 +527,47 @@ def build_config(root: str, avatar: str | int | None = None, name: str | None = 
         ov.materials = {f: m for f, m in up.ov.materials.items() if f in keep}
         ov.blendshapes = {f: b for f, b in up.ov.blendshapes.items() if f in keep}
         names = {f: up.names[f] for f in keep}
+        object_names = dict(names)
         inactive = up.inactive
+        scene_state = up.scene
+        off = {f for f in up.off_names if ref_guid(pr.docs(c["file"])[f][1].get("m_Mesh")) == fbx_guid}
+        off_names = {f: up.off_names[f] for f in off}
+        off_ov = Overrides()
+        off_ov.materials = {f: m for f, m in up.off_ov.materials.items() if f in off}
+        off_ov.blendshapes = {f: b for f, b in up.off_ov.blendshapes.items() if f in off}
 
     scene = FbxScene.load(fbx)
     slots = scene.unity_slots()
     shapes = blendshape_counts(scene)
     mat_name = lambda g: os.path.basename(pr.idx.get(g) or "")[:-4]  # noqa: E731
-    targets = assign_targets(ov, slots, shapes, mat_name, names)
+    fixed = {}
+    if c["instance"] is None:  # which mesh a renderer shows, whatever the objects are called (Sigrid: "♦Bangs" = 瀏海)
+        ids = mesh_ids(fbx, slots)
+        for f in set(names) | set(off_names):
+            mesh = ids.get(int((pr.docs(c["file"])[f][1].get("m_Mesh") or {}).get("fileID", 0) or 0))
+            if mesh:
+                fixed[f] = mesh
+    else:
+        # parts this variant of the avatar deleted (Miyuki: the scene holds two, each without the other one's body)
+        gone = [m for m in slots if ov.removed & {object_file_id(m), renderer_file_id(m)}]
+        if gone:
+            log(f"Deleted in the avatar: {gone}")
+            slots = {m: n for m, n in slots.items() if m not in gone}
+        ids = {renderer_file_id(m): m for m in slots}
+        fixed = {f: ids[f] for f in ov.targets() if f in ids}
+    targets = assign_targets(ov, slots, shapes, mat_name, names, fixed)
     if c["instance"] is None:
-        # unpacked: only meshes that appear as active renderers in the avatar
+        # unpacked: only meshes that appear as renderers in the avatar; the ones that are off there get what is left
+        # over and stay only if the menu can switch them on (avatar_spec.drop_never_shown)
+        rest = {m: n for m, n in slots.items() if m not in targets}
+        ov.materials.update(off_ov.materials)
+        ov.blendshapes.update(off_ov.blendshapes)
+        taken = set(targets.values())  # a mesh that is not in the avatar must not get a renderer twice (Astrid "Heart")
+        free = lambda d: {f: x for f, x in d.items() if f not in taken}  # noqa: E731
+        left = Overrides()
+        left.materials, left.blendshapes = free(off_ov.materials), free(off_ov.blendshapes)
+        targets.update(assign_targets(left, rest, shapes, mat_name, free(off_names), free(fixed)))
+        object_names.update(off_names)
         slots = {m: n for m, n in slots.items() if m in targets}
         if inactive:
             log(f"Hidden in the avatar: {inactive}")
@@ -458,6 +591,11 @@ def build_config(root: str, avatar: str | int | None = None, name: str | None = 
             "materials": slot_mats,
             "blendshapes_by_index": {str(k): v for k, v in sorted((ov.blendshapes.get(fid, {}) if fid is not None else {}).items())},
         }
+        st = scene_state.get(fid)
+        if st and (st["parents"] or st["off"] or st["disabled"]):
+            renderers[mesh]["scene"] = st
+        if object_names.get(fid) and object_names[fid] != mesh:
+            renderers[mesh]["object_name"] = object_names[fid]
 
     def layer(kind):
         for l in desc.get("baseAnimationLayers") or []:

@@ -191,6 +191,16 @@ public class BoneMapTests
     }
 
     [Fact]
+    public void Hands_and_fingers_turn_with_the_forearm()
+    {
+        Assert.Equal("leftLowerArm", BoneMap.FollowsArm("leftHand"));
+        Assert.Equal("rightLowerArm", BoneMap.FollowsArm("rightLittleDistal"));
+        Assert.Equal("leftLowerArm", BoneMap.FollowsArm("leftThumbProximal"));
+        foreach (string b in new[] { "leftLowerArm", "leftFoot", "rightUpperLeg", "head", null })
+            Assert.Null(BoneMap.FollowsArm(b));
+    }
+
+    [Fact]
     public void Without_upperChest_chest_takes_Spine2()
     {
         var r = BoneMap.Resolve(new[] { "hips", "spine", "chest", "leftRingIntermediate", "tail" });
@@ -225,6 +235,9 @@ public class AssignmentTests
     {
         Assert.Equal("Player Two", AvatarAssignment.CleanName("<color=#ff0000>Player Two</color>"));
         Assert.Equal("a_b", AvatarAssignment.CleanName("a/b"));
+        Assert.Equal("Split.vrm", AvatarAssignment.Short("Split.vrm"));
+        Assert.Equal("tiramisu_pup…", AvatarAssignment.Short("tiramisu_pup_light_v3.vrm"));
+        Assert.Equal("", AvatarAssignment.Short(null));
     }
 
     [Fact]
@@ -282,6 +295,18 @@ namespace AvatarSkins.Tests
         }
 
         [Xunit.Fact]
+        public void Reads_tiling_blinking_and_light_of_an_emission()
+        {
+            var js = Newtonsoft.Json.Linq.JObject.Parse(@"{""extras"":{""avatarSkinsToon"":{""emission"":[{""map"":5,""strength"":1,
+              ""mapSt"":[5,5,0,0],""maskSt"":[10,10,-0.3,0],""blink"":[0.4,1,2,0.5],""lightBased"":[1,0,0,0.5]}]}}}");
+            var e = ToonData.FromExtras(js).Emissions[0];
+            Xunit.Assert.Equal(new float[] { 5, 5, 0, 0 }, e.MapSt);
+            Xunit.Assert.Equal(new[] { 10, 10, -0.3f, 0 }, e.MaskSt);
+            Xunit.Assert.Equal(new[] { 0.4f, 1, 2, 0.5f }, e.Blink);
+            Xunit.Assert.Equal(new[] { 1, 0, 0, 0.5f }, e.LightBased);
+        }
+
+        [Xunit.Fact]
         public void Reads_all_parts_and_limits_count()
         {
             var js = Newtonsoft.Json.Linq.JObject.Parse(@"{""name"":""Body_Body"",""extras"":{""avatarSkinsToon"":{
@@ -303,6 +328,9 @@ namespace AvatarSkins.Tests
             Xunit.Assert.True(t.Emissions[0].BaseColor);
             Xunit.Assert.Equal(-2.7f, t.Emissions[0].Pan[1]);
             Xunit.Assert.Equal(0f, t.Emissions[0].MaskPan[0]);
+            Xunit.Assert.Equal(new float[] { 1, 1, 0, 0 }, t.Emissions[0].MapSt);   // files without the newer values
+            Xunit.Assert.Equal(new float[] { 1, 1, 0, 0 }, t.Emissions[0].Blink);
+            Xunit.Assert.Equal(new float[] { 1, 1, 0, 1 }, t.Emissions[0].LightBased);
             Xunit.Assert.Equal(2000f, t.Glitter.Frequency);
             Xunit.Assert.Equal(0.4f, t.Glitter.MinMaxSize[1]);
             Xunit.Assert.Equal(0.25f, t.Outline.Width);
@@ -619,6 +647,14 @@ namespace AvatarSkins.Tests
     public class ConfigCompatTests
     {
         [Fact]
+        public void Old_perf_log_key_of_0_8_0_is_removed()
+        {
+            // 0.8.0 wrote "PerfLogSeconds = 10" for everyone: it must not be taken over, so recording is off after the update
+            Assert.Contains(new KeyValuePair<string, string>("Debug", "PerfLogSeconds"), ConfigCompat.Obsolete);
+            Assert.Null(ConfigCompat.Find("Debug", "PerfLogEvery"));
+        }
+
+        [Fact]
         public void Renames_unique_and_english()
         {
             var news = new HashSet<string>();
@@ -710,6 +746,12 @@ public class ServerSourceTests
         Assert.False(s.ShouldUpload(Sha, 10000));
         var t = new ServerSource("https://a.example", "tok");
         Assert.Equal(ServerSource.Outcome.GiveUp, t.UploadResult(Sha, 422, 0));   // server refuses the file: do not retry
+        // 413 with the reason in the status window (before: only "HTTP 413")
+        var u = new ServerSource("https://a.example", "tok");
+        Assert.Equal(ServerSource.Outcome.GiveUp, u.UploadResult(Sha, 413, 0, null, "{\"error\": \"larger than 40 MB\"}"));
+        Assert.Equal("on, last error: HTTP 413: larger than 40 MB", u.State());
+        Assert.Equal("HTTP 413: too large for the proxy in front of the server", ServerSource.Describe(413, null, "<html><head><title>413 Request Entity Too Large</title>"));
+        Assert.Equal("HTTP 500", ServerSource.Describe(500, "x", ""));
         Assert.False(t.ShouldUpload(Sha, 10000));
         Assert.Equal("on, last error: HTTP 422", t.State());
     }
@@ -915,10 +957,10 @@ public class PerfRulesTests
             FolderLink.Url(@"Z:\home\user\Pummel Party\BepInEx\data\avatar-skins"));
         Assert.Equal("file:///C:/a%23b/", FolderLink.Url("C:/a#b/"));
         Assert.Equal("file:///home/x/", FolderLink.Url("/home/x"));
-        Assert.Equal("/home/user/Pummel Party/BepInEx", FolderLink.WineUnixPath(@"Z:\home\user\Pummel Party\BepInEx"));
-        Assert.Equal("/", FolderLink.WineUnixPath("Z:"));
-        Assert.Null(FolderLink.WineUnixPath(@"C:\Games\avatars"));
-        Assert.Equal("file:///home/user/Pummel%20Party/", FolderLink.Url(FolderLink.WineUnixPath(@"Z:\home\user\Pummel Party")));
+        // winebrowser needs the drive letter; a Unix path URL reached xdg-open as "file://home\user\…" (nothing opened)
+        Assert.Equal("file:///Z:/home/user/Pummel%20Party/", FolderLink.WineUrl(@"Z:\home\user\Pummel Party"));
+        Assert.Equal("file:///Z:/home/user/x/", FolderLink.WineUrl("/home/user/x"));
+        Assert.Equal("file:///C:/Games/avatars/", FolderLink.WineUrl(@"C:\Games\avatars"));
         Assert.True(FolderLink.StatusKeyClashes("F4", false, true));
         Assert.False(FolderLink.StatusKeyClashes("F4", true, true));
         Assert.False(FolderLink.StatusKeyClashes("F4", false, false));

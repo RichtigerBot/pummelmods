@@ -12,7 +12,7 @@ using UnityEngine.SceneManagement;
 namespace AvatarSkins
 {
     /// <summary>
-    /// Long-term performance log for a whole session: every [Debug] PerfLogSeconds one CSV row in
+    /// Long-term performance log for a whole session: every [Debug] PerfLogEvery one CSV row in
     /// BepInEx/AvatarSkins-perf/perf-&lt;start&gt;.csv with FPS, CPU/GPU frame time (bottleneck), draw calls, memory,
     /// garbage collection, scene/minigame and the avatars; every minute also object counts (meshes, materials,
     /// textures, animators, figures) to find what grows over a match. Cheap per frame; the counts cost a few ms once a minute.
@@ -40,7 +40,8 @@ namespace AvatarSkins
 
         internal static void BindConfig(ConfigFile cfg)
         {
-            PerfLogSecondsCfg = cfg.Bind("Debug", "PerfLogSeconds", 10,
+            // 0.8.0 had "PerfLogSeconds" = 10 for everyone; the new key starts off, the old one is removed (ConfigCompat.Obsolete)
+            PerfLogSecondsCfg = cfg.Bind("Debug", "PerfLogEvery", 0,
                 "Write a performance row (CSV in BepInEx/AvatarSkins-perf) every N seconds for the whole session. 0 = off.");
         }
 

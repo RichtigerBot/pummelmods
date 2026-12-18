@@ -55,29 +55,170 @@ def triangle_budget(counts: dict, target: int, min_ratio: float = MIN_RATIO, sma
     return {name: keep_n(name, n, lo) / n for name, n in counts.items() if n > small and keep_n(name, n, lo) < n}
 
 
+HIDDEN_SHARE = 0.3  # of the budget for parts that are off by default, if it is not enough for all
+STATIC_KEEP = (0.5, 0.35, MIN_RATIO)  # kept of the part no shape key moves; the first one that fits the budget
+
+CROWDED = 0.8       # of the budget: if the least of all meshes needs more, big meshes that shape keys move as a whole
+BIG_MOVING = 30_000  # (hair a hat flattens, Mizuki: 64000) may lose half, otherwise the clothes would pay for them
+
+
+def least(counts: dict, floors: dict) -> int:
+    """Triangles left when every mesh is reduced as far as triangle_budget may (floors = its "fixed")."""
+    return int(sum(n if n <= SMALL_MESH else max(n * MIN_RATIO, min(n, floors.get(m, 0))) for m, n in counts.items()))
+
+
+STRIP_KEEP = 0.4     # of a mesh made of narrow open strips (hair cards): with less they shrink and gaps open (Kuroshi)
+STRIP_BORDER = 0.4  # share of the vertices on an open edge that makes a mesh one of strips
+
+
+def is_strips(border: int, total: int, tris: int) -> bool:
+    return tris > SMALL_MESH and border > STRIP_BORDER * total
+
+
+def strip_floor(obj) -> int:
+    """Least triangles of a mesh made of open strips, 0 for other meshes."""
+    n = triangles(obj)
+    count: dict = {}
+    for p in obj.data.polygons:
+        for e in p.edge_keys:
+            count[e] = count.get(e, 0) + 1
+    border = {v for e, c in count.items() if c == 1 for v in e}
+    return int(n * STRIP_KEEP) if is_strips(len(border), len(obj.data.vertices), n) else 0
+
+
+def body_floors(counts: dict, moving: dict, target: int, strips: dict | None = None) -> dict:
+    """body_floors_plain, where meshes of open strips (strips: least triangles) keep theirs if everything still fits."""
+    need = {m: n for m, n in (strips or {}).items() if n and m in counts}
+    for share in (1.0, 0.75) if need else ():  # 40 %, else at least 30 %
+        for keep in STATIC_KEEP:
+            floors = {m: int(moving[m] + keep * (n - moving[m])) for m, n in counts.items() if moving.get(m, 0) > 0}
+            floors.update({m: max(int(n * share), floors.get(m, 0)) for m, n in need.items()})
+            if target <= 0 or least(counts, floors) <= target:
+                return floors
+    return body_floors_plain(counts, moving, target)
+
+
+def make_room(counts: dict, hidden: set, target: int, moving, strips: dict) -> tuple[int, dict, bool]:
+    """(target, moving triangles, coarse) that leave visible hair strips their share: as given, else counting only moves
+    one can see (coarse), else with the reserve up to what the game shows. moving: function(coarse) -> dict."""
+    need = {m: n for m, n in strips.items() if n and m not in hidden}
+    first = (target, moving(False), False)
+    if not need or target <= 0 or sum(counts.values()) <= target:
+        return first
+    for goal, coarse in ((target, False), (target, True), (int(target * OVER_BUDGET), True)):
+        mv = first[1] if not coarse else moving(True)
+        on, _ = split_budget(counts, hidden, goal, mv, strips)
+        floors = body_floors({m: n for m, n in counts.items() if m not in hidden}, mv, on, strips)
+        res = (goal, mv, coarse)
+        if all(floors.get(m, 0) >= n for m, n in need.items()):
+            return res
+    return res  # at least the most room there is
+
+
+def body_floors_plain(counts: dict, moving: dict, target: int) -> dict:
+    """Least triangles per mesh with shape keys. Their moving part stays whole, so a plain ratio takes everything from
+    the rest: a body lost its arms that way (Mika, skin stretched from the arm to the hip). Keeps a share of the rest."""
+    floors = {}
+    for keep in STATIC_KEEP:
+        floors = {m: int(moving[m] + keep * (n - moving[m])) for m, n in counts.items() if moving.get(m, 0) > 0}
+        if least(counts, floors) <= target:
+            break
+    if target > 0 and least(counts, floors) > CROWDED * target:
+        floors.update({m: n // 2 for m, n in counts.items() if n > BIG_MOVING and moving.get(m, 0) > 0.9 * n})
+    return floors
+
+
+OVER_BUDGET = 1.05  # the game shows up to 300000 triangles to others, the target is 280000
+
+
+def split_budget(counts: dict, hidden: set, target: int, moving: dict | None = None, strips: dict | None = None) -> tuple[int, int]:
+    """(target for the parts shown by default, target for the hidden ones): together at most target, so clothes the
+    menu can switch on do not cost the visible parts more than HIDDEN_SHARE. If the bodies (moving: triangles moved by
+    shape keys) then do not fit, the hidden parts give more, down to the least they need."""
+    moving = moving or {}
+    on_c = {m: n for m, n in counts.items() if m not in hidden}
+    off_c = {m: n for m, n in counts.items() if m in hidden}
+    on, off = sum(on_c.values()), sum(off_c.values())
+    if target <= 0 or on + off <= target:
+        return target, target
+    share = min(off, max(target - on, int(target * HIDDEN_SHARE)))
+    need = least(on_c, body_floors(on_c, moving, target, strips))
+    off_need = least(off_c, body_floors_plain(off_c, moving, 0))
+    share = min(share, max(target - need, off_need))
+    if share < off_need:  # many clothes: their least is more than the share; they get it if the visible parts leave room
+        tight = least(on_c, body_floors(on_c, moving, target - off_need, strips))
+        if tight + off_need <= target:
+            share = min(target - tight, int(off_need * 1.02))
+        elif target - share + off_need > OVER_BUDGET * target:  # both do not fit: the visible parts give what they can (Mizuki)
+            share = max(share, min(off_need, target - tight))
+    return target - share, share
+
+
 def triangles(obj) -> int:
     return sum(len(p.vertices) - 2 for p in obj.data.polygons)
 
 
 SHAPE_MOVE_EPS = 1e-5  # metres: a shape key moves a vertex more than this
+COARSE_MOVE_EPS = 3e-4  # the same when hair strips need the room (make_room): nobody sees less than 0.3 mm
 
 
-def moving_vertices(deltas, eps: float = SHAPE_MOVE_EPS):
+def moving_vertices(deltas, eps: float | None = None):
     """Bool per vertex: some shape key moves it. deltas: list of (name, n×3 array)."""
     import numpy as np  # noqa: PLC0415
     if not deltas:
         return None
+    eps = SHAPE_MOVE_EPS if eps is None else eps
     move = np.zeros(len(deltas[0][1]), dtype=bool)
     for _, d in deltas:
         move |= (np.abs(d) > eps).any(axis=1)
     return move
 
 
+FACE_MAX = 16000  # triangles of a face that are kept; more than that is no plain face
+_HEAD_BONE = re.compile(r"(^|[^a-z])head$", re.I)
+_BODY_BONE = re.compile(r"hips?|pelvis|spine|chest|thigh|(upper|lower|up)[ _.]*leg|knee", re.I)
+_HAIR_SLOT = re.compile(r"hair(?![ _]?cap)|bang|fringe|scalp|ponytail|braid|beard", re.I)
+
+
+def face_polygons(polys, slots, head, body_share: float, name: str) -> list[int]:
+    """Indices of a body's face polygons. Collapsing them tears lips, nose and eye sockets along the UV seams (Mizuki: a
+    face of 1463 triangles). polys: list of (vertex indices, material index), slots: material names, head: bool per
+    vertex, body_share: part of the vertices on the trunk and legs. A mesh of its own only counts as "Face" or "Head"."""
+    if body_share < 0.1 and not re.fullmatch(r"(face|head)([ _.]?(mesh|\d+))*", name.strip(), re.I):
+        return []
+    res = [i for i, (vs, mi) in enumerate(polys)
+           if all(head[v] for v in vs) and not (mi < len(slots) and _HAIR_SLOT.search(slots[mi]))]
+    return res if sum(len(polys[i][0]) - 2 for i in res) <= FACE_MAX else []
+
+
+def face_vertices(obj):
+    """Bool per vertex: belongs to the face and is kept out of the reduction."""
+    import numpy as np  # noqa: PLC0415
+    n = len(obj.data.vertices)
+    res = np.zeros(n, dtype=bool)
+    names = [g.name for g in obj.vertex_groups]
+    heads = {i for i, g in enumerate(names) if _HEAD_BONE.search(g)}
+    trunk = {i for i, g in enumerate(names) if _BODY_BONE.search(g)}
+    if not heads or not n:
+        return res
+    head, body = [False] * n, 0
+    for v in obj.data.vertices:
+        w = sum(g.weight for g in v.groups)
+        head[v.index] = w > 0 and sum(g.weight for g in v.groups if g.group in heads) > 0.5 * w
+        body += w > 0 and sum(g.weight for g in v.groups if g.group in trunk) > 0.5 * w
+    polys = [(tuple(p.vertices), p.material_index) for p in obj.data.polygons]
+    slots = [m.name if m else "" for m in obj.data.materials]
+    for i in face_polygons(polys, slots, head, body / n, obj.name):
+        res[list(polys[i][0])] = True
+    return res
+
+
 def shape_moving_triangles(obj) -> int:
-    """Triangles touching a vertex that a shape key moves (kept out of the reduction by with_shape_keys)."""
+    """Triangles kept out of the reduction by with_shape_keys: a shape key moves them, or they are the face."""
     keys = obj.data.shape_keys
+    face = face_vertices(obj)
     if not keys or len(keys.key_blocks) < 2:
-        return 0
+        return sum(len(p.vertices) - 2 for p in obj.data.polygons if any(face[v] for v in p.vertices))
     import numpy as np  # noqa: PLC0415
     blocks = keys.key_blocks
     n = len(obj.data.vertices)
@@ -88,19 +229,47 @@ def shape_moving_triangles(obj) -> int:
         a = np.empty(n * 3, np.float32)
         kb.data.foreach_get("co", a)
         deltas.append((kb.name, (a - basis).reshape(-1, 3)))
-    move = moving_vertices(deltas)
+    move = moving_vertices(deltas) | face
     return sum(len(p.vertices) - 2 for p in obj.data.polygons if any(move[v] for v in p.vertices))
 
 
-def with_shape_keys(obj, apply, mod=None):
+def keep_static(obj, mod, keep) -> bool:
+    """Vertex group for the decimate modifier that leaves the vertices in keep (bool per vertex) alone."""
+    if mod is None or keep is None or not keep.any():
+        return False
+    group = obj.vertex_groups.new(name="avatarskins_static")
+    static = [i for i, k in enumerate(keep) if not k]
+    if static:
+        group.add(static, 1.0, "REPLACE")
+    mod.vertex_group = group.name
+    mod.vertex_group_factor = 1000.0
+    # the weights only order the collapses (static edges first); the ratio must leave room for the kept part
+    polys = obj.data.polygons
+    frac = sum(1 for p in polys if any(keep[v] for v in p.vertices)) / max(1, len(polys))
+    old_ratio = mod.ratio
+    mod.ratio = min(1.0, max(old_ratio, frac))
+    log(f"{obj.name}: {int(keep.sum())} of {len(keep)} vertices kept out of the reduction, shape keys and face "
+        f"(ratio {old_ratio:.2f} → {mod.ratio:.2f})")
+    return True
+
+
+def drop_group(obj, used: bool) -> None:
+    g = obj.vertex_groups.get("avatarskins_static") if used else None  # the modifier rebuilt the mesh: look it up again
+    if g is not None:
+        obj.vertex_groups.remove(g)
+
+
+def with_shape_keys(obj, apply, mod=None, floor=None):
     """Run apply() (e.g. a decimate modifier) on a mesh with shape keys, which Blender refuses: remove the keys,
     apply, then rebuild each key from the delta of the nearest original vertex.
     With a decimate modifier (mod), vertices a key moves are kept out of the reduction (vertex group with a high
     factor): a collapsed vertex would get the delta of a wrong neighbour, and clothes that a key folds into the
-    body (FERN joggers) would tear when shown."""
+    body (FERN joggers) would tear when shown. floor: triangles the mesh may go down to even if more of them move."""
     keys = obj.data.shape_keys
     if not keys or len(keys.key_blocks) < 2:
+        group = keep_static(obj, mod, face_vertices(obj) if mod is not None else None)
         apply()
+        drop_group(obj, group)
         return
     import numpy as np  # noqa: PLC0415
     from mathutils import kdtree  # noqa: PLC0415
@@ -116,28 +285,15 @@ def with_shape_keys(obj, apply, mod=None):
         kb.data.foreach_get("co", a)
         deltas.append((kb.name, a.reshape(-1, 3) - basis))
     obj.shape_key_clear()
-    group = None
     move = moving_vertices(deltas)
-    if mod is not None and move is not None and move.any():
-        group = obj.vertex_groups.new(name="avatarskins_static")
-        static = [int(i) for i in np.nonzero(~move)[0]]
-        if static:
-            group.add(static, 1.0, "REPLACE")
-        mod.vertex_group = group.name
-        mod.vertex_group_factor = 1000.0
-        # the weights only order the collapses (static edges first); the ratio must leave room for the moving part
-        polys = obj.data.polygons
-        moving = sum(1 for p in polys if any(move[v] for v in p.vertices))
-        frac = moving / max(1, len(polys))
-        old_ratio = mod.ratio
-        mod.ratio = min(1.0, max(old_ratio, frac))
-        log(f"{obj.name}: {int(move.sum())} of {n} vertices move with shape keys, kept out of the reduction "
-            f"(ratio {old_ratio:.2f} → {mod.ratio:.2f})")
+    if mod is not None and move is not None:
+        move = move | face_vertices(obj)
+    if mod is not None and move is not None and floor is not None and floor < 0.9 * sum(
+            len(p.vertices) - 2 for p in obj.data.polygons if any(move[v] for v in p.vertices)):
+        move = None  # moves as a whole and may shrink (body_floors): Blender would skip every vertex outside the group
+    group = keep_static(obj, mod, move)
     apply()
-    if group is not None:  # the modifier rebuilt the mesh: look the group up again
-        g = obj.vertex_groups.get("avatarskins_static")
-        if g is not None:
-            obj.vertex_groups.remove(g)
+    drop_group(obj, group)
     tree = kdtree.KDTree(n)
     for i, c in enumerate(basis):
         tree.insert(c, i)
@@ -155,10 +311,16 @@ def with_shape_keys(obj, apply, mod=None):
 
 def reduce_triangles(meshes, target: int) -> None:
     """Decimate (collapse) the heaviest meshes until the avatar has at most target triangles."""
+    floors = body = None
     for _ in range(2):  # the modifier hits the ratio only roughly: one more pass if still above
         counts = {o.name: triangles(o) for o in meshes}
-        fixed = {o.name: shape_moving_triangles(o) for o in meshes if o.name in counts}
-        ratios = triangle_budget(counts, target, fixed=fixed)
+        if floors is None:  # from the original meshes: the second pass must not go below them either
+            strips = {o.name: strip_floor(o) for o in meshes}
+            body = body_floors(counts, {o.name: shape_moving_triangles(o) for o in meshes}, target, strips)
+            if any(strips.values()):
+                log("made of open strips:", ", ".join(f"{m} (at least {body.get(m, 0)} of {counts[m]})" for m, n in strips.items() if n))
+            floors = {m: max(body.get(m, 0), int(n * MIN_RATIO) if n > SMALL_MESH else n) for m, n in counts.items()}
+        ratios = triangle_budget(counts, target, fixed=floors)
         if not ratios:
             break
         log(f"triangles: {sum(counts.values())} above {target}, reducing:",
@@ -171,7 +333,7 @@ def reduce_triangles(meshes, target: int) -> None:
             mod.ratio = r
             mod.use_collapse_triangulate = True
             bpy.context.view_layer.objects.active = o
-            with_shape_keys(o, lambda: bpy.ops.object.modifier_apply(modifier=mod.name), mod)
+            with_shape_keys(o, lambda: bpy.ops.object.modifier_apply(modifier=mod.name), mod, body.get(o.name))
     total = sum(triangles(o) for o in meshes)
     if target > 0 and total > target:
         log(f"triangles: still {total} (limit {target}); other players may not see this avatar")
@@ -213,6 +375,20 @@ def best_texture(name, textures_by_name):
     return textures_by_name.get(os.path.basename((name or "").replace("\\", "/")).lower())
 
 
+def remove_unused_slots(obj) -> int:
+    """Removes material slots no face uses, on the mesh data (task 018: bpy.ops.object.material_slot_remove_unused
+    failed its poll in 4 of 93 projects: "context is incorrect"). Highest index first, so the lower indices the faces
+    use stay valid; Mesh.materials.pop moves the faces' indices above the removed one down. Returns how many."""
+    mats = obj.data.materials
+    used = {p.material_index for p in obj.data.polygons}
+    removed = 0
+    for i in reversed(range(len(mats))):
+        if i not in used:
+            mats.pop(index=i)
+            removed += 1
+    return removed
+
+
 def strip_vertex_colors(mesh) -> int:
     """Remove all colour attributes: the mod does not use them, and FBX imports can carry dozens (Kuroshi: 25 = most of the file)."""
     attrs = mesh.color_attributes
@@ -220,6 +396,51 @@ def strip_vertex_colors(mesh) -> int:
     while len(attrs):
         attrs.remove(attrs[0])
     return n
+
+
+VARIANT_HOLDER = "AvatarSkinsVariants"  # mesh object that only carries the swappable materials (the mod skips it)
+
+
+def variant_material_name(mesh: str, slot: str, k: int) -> str:
+    """Name of a swapped-in material in the glb: short, Blender cuts material names at 63 bytes."""
+    return f"{mesh}_{slot}@v{k}"
+
+
+def variant_slot(s: dict, runtime_color: bool, runtime_decals: bool) -> dict:
+    """Slot entry of a swapped-in material, treated like its slot (colour/decals at runtime when the menu changes them)."""
+    if runtime_color:
+        s = runtime_color_slot(s)
+    if runtime_decals and s.get("decals"):
+        s = dict(s, decals=[])
+    return s
+
+
+def add_variant_holder(spec, need, max_tex):
+    """Materials the menu swaps in (spec "variants") on a tiny hidden mesh, so the glTF export writes them;
+    vrm_patch marks them (extras.avatarSkinsVariant)."""
+    variants = spec.get("variants") or {}
+    mats = []
+    for mesh, slots in variants.items():
+        for slot, lst in slots.items():
+            for k, v in enumerate(lst):
+                s = variant_slot(v["slot"], slot in need["colors"].get(mesh, ()), slot in need["decals"].get(mesh, ()))
+                mats.append(build_material(variant_material_name(mesh, slot, k), s, max_tex))
+    if not mats:
+        return
+    me = bpy.data.meshes.new(VARIANT_HOLDER)
+    verts, faces = [], []
+    for i in range(len(mats)):  # one tiny triangle per material, at the origin
+        verts += [(0, 0, 0), (1e-4, 0, 0), (0, 1e-4, 0)]
+        faces.append((3 * i, 3 * i + 1, 3 * i + 2))
+    me.from_pydata(verts, [], faces)
+    me.uv_layers.new(name="UVMap")
+    for m in mats:
+        me.materials.append(m)
+    for i, poly in enumerate(me.polygons):
+        poly.material_index = i
+    obj = bpy.data.objects.new(VARIANT_HOLDER, me)
+    bpy.context.scene.collection.objects.link(obj)
+    log("material variants:", ", ".join(m.name for m in mats))
 
 
 def expression_needs(spec) -> dict:
@@ -242,10 +463,10 @@ def expression_needs(spec) -> dict:
 
 
 def runtime_color_slot(s: dict) -> dict:
-    """Slot whose colour the menu changes: hue, tint and colour adjust are not baked, the shader applies them
-    (vrm_patch.add_color_defaults writes the default values)."""
+    """Slot whose colour the menu changes: hue, tint, colour adjust and the alpha mod are not baked, the shader
+    applies them (vrm_patch.add_color_defaults writes the default values)."""
     c = list(s.get("color") or [1, 1, 1, 1])
-    return dict(s, hue_shift=0.0, color=[1.0, 1.0, 1.0, c[3] if len(c) > 3 else 1.0], color_adjust=None)
+    return dict(s, hue_shift=0.0, color=[1.0, 1.0, 1.0, c[3] if len(c) > 3 else 1.0], color_adjust=None, alpha_mod=None)
 
 
 def visible_decals(s: dict) -> list[dict]:
@@ -263,11 +484,13 @@ def shape_block_name(key, names):
 
 def rename_shapes(expr, renames) -> dict:
     """Effects with Blender shape key names instead of FBX indices; unknown keys are dropped."""
+    effects = [expr.get("base") or {}]
     for c in expr.get("controls", []):
-        for e in c.get("effects", []):
-            for mesh, shapes in list(e.get("shapes", {}).items()):
-                m = renames.get(mesh, {})
-                e["shapes"][mesh] = {m[k]: v for k, v in shapes.items() if m.get(k)}
+        effects += c.get("effects", [])
+    for e in effects:
+        for mesh, shapes in list(e.get("shapes", {}).items()):
+            m = renames.get(mesh, {})
+            e["shapes"][mesh] = {m[k]: v for k, v in shapes.items() if m.get(k)}
     return expr
 
 
@@ -321,6 +544,14 @@ def apply_shapes(obj, mesh_spec, keep=()):
     return {k: v for k, v in renames.items() if v in kept}
 
 
+def uv_channel(wanted: int, count: int) -> int | None:
+    """UV layer for the tiles. Materials may name a channel the mesh does not have (Gemini's hair: UV2 with layers 0 and 1,
+    its hair styles work in VRChat all the same): then the last one. Never the texture's own layer 0 instead of another."""
+    if wanted < count:
+        return wanted
+    return count - 1 if count >= 2 else None
+
+
 def delete_hidden_faces(obj, mesh_spec, keep_slots=(), split=None):
     """keep_slots: hidden slots the menu can show (kept); split: {slot: {"tiles": ...}} switchable tiles (kept)."""
     split = split or {}
@@ -343,8 +574,8 @@ def delete_hidden_faces(obj, mesh_spec, keep_slots=(), split=None):
         switchable = split.get(mname, {}).get("tiles", [])
         tiles = [t for t in s["discard_tiles"] if list(t) not in switchable]
         if tiles:
-            ch = s["discard_uv"]
-            if ch >= len(uv_layers):
+            ch = uv_channel(s["discard_uv"], len(uv_layers))
+            if ch is None:
                 continue
             uv = uv_layers[ch]
             u = sum(l[uv].uv.x for l in f.loops) / len(f.loops)
@@ -371,9 +602,10 @@ def split_tiles(obj, split, bases):
     for f in bm.faces:
         base = bases[f.material_index] if f.material_index < len(bases) else None
         sp = split.get(base)
-        if not sp or sp["uv"] >= len(uv_layers):
+        ch = uv_channel(sp["uv"], len(uv_layers)) if sp else None
+        if ch is None:
             continue
-        uv = uv_layers[sp["uv"]]
+        uv = uv_layers[ch]
         u = sum(l[uv].uv.x for l in f.loops) / len(f.loops)
         v = sum(l[uv].uv.y for l in f.loops) / len(f.loops)
         tile = [int(math.floor(v)), int(math.floor(u))]
@@ -788,6 +1020,10 @@ def main():
     bpy.ops.import_scene.fbx(filepath=win(spec["fbx"]), automatic_bone_orientation=False, use_anim=False)
 
     arm = next(o for o in bpy.data.objects if o.type == "ARMATURE")
+    if preview and out_path == "-":
+        # picture only: the default look, without the parts and materials the menu could switch on
+        spec.pop("expressions", None)
+        spec.pop("variants", None)
     need = expression_needs(spec) if not viewer else {"meshes": set(), "slots": {}, "shapes": {}, "split": {}, "colors": {}, "decals": {}}
     renames = {}
     for o in list(bpy.data.objects):
@@ -838,14 +1074,25 @@ def main():
             bpy.context.view_layer.objects.active = o
             with_shape_keys(o, lambda: bpy.ops.object.modifier_apply(modifier=mod.name), mod)
             log(o.name, "after decimate:", len(o.data.polygons))
-        # remove empty material slots
-        bpy.context.view_layer.objects.active = o
-        o.select_set(True)
-        bpy.ops.object.material_slot_remove_unused()
-        o.select_set(False)
+        remove_unused_slots(o)
 
     if not viewer:
-        reduce_triangles([o for o in bpy.data.objects if o.type == "MESH"], int(spec.get("max_triangles", MAX_TRIANGLES)))
+        objs = [o for o in bpy.data.objects if o.type == "MESH"]
+        hidden = {o.name for o in objs if not spec["meshes"].get(o.name, {}).get("active", True)}
+        counts, strips = {o.name: triangles(o) for o in objs}, {o.name: strip_floor(o) for o in objs}
+
+        def moving(coarse):
+            global SHAPE_MOVE_EPS
+            SHAPE_MOVE_EPS = COARSE_MOVE_EPS if coarse else 1e-5
+            return {o.name: shape_moving_triangles(o) for o in objs}
+        goal, moved, coarse = make_room(counts, hidden, int(spec.get("max_triangles", MAX_TRIANGLES)), moving, strips)
+        if coarse:
+            log(f"more room for hair strips: shape keys below {COARSE_MOVE_EPS * 1000} mm do not count, target {goal}")
+        on, off = split_budget(counts, hidden, goal, moved, strips)
+        reduce_triangles([o for o in objs if o.name not in hidden], on)
+        if hidden:
+            reduce_triangles([o for o in objs if o.name in hidden], off)
+        add_variant_holder(spec, need, max_tex)
 
     if preview:
         try:

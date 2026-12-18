@@ -119,7 +119,18 @@ public class ExpressionTests
         var e = r.EmissionsOf("Hair", "H")[1];
         Assert.Equal((1f, 0.25f), (e.Strength, e.Hue));
         Assert.False(e.Has(EmissionSetting.ColorF));
-        Assert.Equal(ColorSetting.All, ColorSetting.FromJson(JObject.Parse("{'hue': 0, 'tint': [1,1,1], 'adjust': [1,0,0]}")).Set);
+        Assert.Equal(ColorSetting.All, ColorSetting.FromJson(JObject.Parse("{'hue': 0, 'tint': [1,1,1], 'adjust': [1,0,0], 'alphaMod': 0}")).Set);
+
+        // FERN "Lenses Dark": only the alpha mod (-0.525 → -0.02); the hue slider keeps it
+        var lens = ExpressionData.FromJson(JObject.Parse(@"{'controls': [
+          {'name': 'Lenses Dark', 'param': 'L', 'kind': 'toggle', 'options': ['off', 'on'], 'default': 0,
+           'effects': [{'colors': {'Extras': {'Lenses': {'alphaMod': -0.525}}}}, {'colors': {'Extras': {'Lenses': {'alphaMod': -0.02}}}}]},
+          {'name': 'Hue', 'param': 'H', 'kind': 'radial', 'values': [0, 1], 'options': [], 'default': 0,
+           'effects': [{'colors': {'Extras': {'Lenses': {'hue': 0}}}}, {'colors': {'Extras': {'Lenses': {'hue': 0.5}}}}]}]}"));
+        var lc = lens.Resolve(new Dictionary<string, int> { ["L"] = 1, ["H"] = 50 }).ColorOf("Extras", "Lenses");
+        Assert.Equal((-0.02f, 0.25f), (lc.AlphaMod, lc.Hue));
+        Assert.True(lc.Has(ColorSetting.AlphaF) && lc.Has(ColorSetting.HueF));
+        Assert.Equal(-1f, ColorSetting.FromJson(JObject.Parse("{'alphaMod': -5}")).AlphaMod); // clamped
     }
 
     [Fact]
@@ -246,5 +257,38 @@ public class ConfigReactionTests
         Assert.Equal(ConfigReaction.Reload, ConfigReactions.Of("Shader"));
         Assert.Equal(ConfigReaction.None, ConfigReactions.Of("Brightness")); // read live already
         Assert.True(ConfigReaction.Reload > ConfigReaction.Rebuild); // the bigger need wins
+    }
+
+    [Fact]
+    public void Material_swaps_from_the_menu()
+    {
+        // FERN "Lace Underwear" swaps the material of the Underwear slot; a slider takes the nearer sample
+        var d = ExpressionData.FromJson(JObject.Parse(@"{'controls': [
+          {'name': 'Lace Underwear', 'param': 'S', 'kind': 'toggle', 'options': ['off', 'on'], 'default': 0,
+           'effects': [{'materials': {'Underwear': {'Underwear': 'Underwear'}}}, {'materials': {'Underwear': {'Underwear': 'Underwear 1'}}}]},
+          {'name': 'Fade', 'param': 'F', 'kind': 'radial', 'values': [0, 1], 'options': [], 'default': 0,
+           'effects': [{'materials': {'Body': {'Eye L': 'Eye L'}}}, {'materials': {'Body': {'Eye L': 'EyeSL', 'Bad': 3}}}]}]}"));
+        Assert.Null(d.Resolve(new Dictionary<string, int>()).MaterialOf("Body", "Body"));
+        var r = d.Resolve(new Dictionary<string, int> { ["S"] = 1, ["F"] = 60 });
+        Assert.Equal("Underwear 1", r.MaterialOf("Underwear", "Underwear"));
+        Assert.Equal("Underwear 1", r.MaterialOf("Underwear", "Underwear#t0_1")); // tile copies use their slot's
+        Assert.Equal("EyeSL", r.MaterialOf("Body", "Eye L"));
+        Assert.Null(r.MaterialOf("Body", "Bad")); // not a name
+        Assert.Equal("Eye L", d.Resolve(new Dictionary<string, int> { ["F"] = 40 }).MaterialOf("Body", "Eye L"));
+
+        var js = new JObject
+        {
+            ["asset"] = new JObject { ["version"] = "2.0" },
+            ["materials"] = new JArray
+            {
+                new JObject { ["name"] = "Underwear_Underwear@v0", ["extras"] = new JObject { ["avatarSkinsVariant"] =
+                    new JObject { ["mesh"] = "Underwear", ["slot"] = "Underwear", ["name"] = "Underwear 1" } } },
+                new JObject { ["name"] = "X", ["extras"] = new JObject { ["avatarSkinsVariant"] = new JObject { ["mesh"] = "Underwear" } } },
+            },
+        };
+        var m = AvatarModel.FromGlb(Glb.Parse(GlbTests.Pack(js, new byte[0])));
+        Assert.Equal(("Underwear", "Underwear", "Underwear 1"), (m.Materials[0].VariantMesh, m.Materials[0].VariantSlot, m.Materials[0].VariantName));
+        Assert.Null(m.Materials[1].VariantName); // incomplete: an ordinary material
+        Assert.Equal("Underwear\nUnderwear\nUnderwear 1", MaterialData.VariantKey("Underwear", "Underwear", "Underwear 1"));
     }
 }

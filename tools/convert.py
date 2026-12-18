@@ -274,7 +274,7 @@ def preview_key(cfg: dict) -> str:
     import hashlib  # noqa: PLC0415
     keys = ("fbx", "fx", "expressions", "renderers", "hide_materials", "param_overrides", "remove_meshes", "avatar", "vrcfury", "foreign_paths")
     blob = json.dumps({k: cfg.get(k) for k in keys}, sort_keys=True, ensure_ascii=False)
-    return hashlib.sha256(("preview5" + blob).encode("utf-8")).hexdigest()[:24]  # bump when the look changes
+    return hashlib.sha256(("preview10" + blob).encode("utf-8")).hexdigest()[:24]  # bump when the look changes
 
 
 def preview_path(cfg: dict) -> str:
@@ -298,7 +298,7 @@ def viewer_key(cfg: dict) -> str:
     import hashlib  # noqa: PLC0415
     keys = ("fbx", "renderers", "avatar", "project")
     blob = json.dumps({k: cfg.get(k) for k in keys}, sort_keys=True, ensure_ascii=False)
-    return hashlib.sha256(("viewer4" + blob).encode("utf-8")).hexdigest()[:24]
+    return hashlib.sha256(("viewer8" + blob).encode("utf-8")).hexdigest()[:24]
 
 
 def viewer_model_path(cfg: dict) -> str:

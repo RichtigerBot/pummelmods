@@ -10,6 +10,7 @@ import os
 import re
 import struct
 import sys
+import zlib
 
 GLB_MAGIC = 0x46546C67
 CHUNK_JSON = 0x4E4F534A
@@ -68,11 +69,17 @@ REQUIRED = ["hips", "spine", "head", "leftUpperArm", "leftLowerArm", "leftHand",
 def add_vrm(js: dict, human: dict[str, str], title: str) -> list[str]:
     """Adds extensions.VRM; returns missing bones (not in the glb)."""
     by_name = {}
-    for i, n in enumerate(js.get("nodes", [])):
-        by_name.setdefault(n.get("name"), i)
+    nodes = js.get("nodes", [])
+    for mesh_pass in (False, True):  # bones before meshes of the same name (Koda: bone "Head" and mesh "Head")
+        for i, n in enumerate(nodes):
+            if ("mesh" in n) == mesh_pass:
+                by_name.setdefault(n.get("name"), i)
     bones, missing = [], []
     for human_name, bone in human.items():
         vb = vrm_bone_name(human_name)
+        if bone not in by_name:
+            # Unity numbers a bone whose name a mesh already has ("Head 1"); Blender keeps "Head" (task 018)
+            bone = re.sub(r" \d+$", "", bone)
         if bone in by_name:
             bones.append({"bone": vb, "node": by_name[bone], "useDefaultValues": True})
         else:
@@ -114,6 +121,9 @@ def encode_image(path: str, max_side: int) -> tuple[bytes, str]:
     """Shrink an image and encode it as PNG."""
     from PIL import Image
     import io
+    from toon_params import MASK_PREFIX
+    if path.startswith(MASK_PREFIX):
+        return calculated_mask(json.loads(path[len(MASK_PREFIX):]), max_side), "image/png"
     with Image.open(path) as im:
         im.load()
         if max(im.size) > max_side:
@@ -126,10 +136,201 @@ def encode_image(path: str, max_side: int) -> tuple[bytes, str]:
         return buf.getvalue(), "image/png"
 
 
+def tiled(im, st, size):
+    """Grey image repeated with Unity's tiling and offset (x, y, offset x, offset y; V runs upwards)."""
+    from PIL import Image
+    w, h = size
+    tw, th = (max(1, min(n, round(s / max(abs(k), 1e-3)))) for n, s, k in zip(im.size, size, st))
+    px = im.resize((tw, th), Image.LANCZOS).tobytes()
+    cols = [int((((x + 0.5) / w * st[0] + st[2]) % 1.0) * tw) % tw for x in range(w)]
+    rows = [int((1.0 - ((1.0 - (y + 0.5) / h) * st[1] + st[3]) % 1.0) * th) % th for y in range(h)]
+    return Image.frombytes("L", size, b"".join(bytes([px[r * tw + c] for c in cols]) for r in rows))
+
+
+def calculated_mask(spec: dict, max_side: int) -> bytes:
+    """PNG (grey as RGB) of a mask from toon_params.mask. An unreadable texture counts as white, as a missing one."""
+    from PIL import Image, ImageChops
+    import io
+    from toon_params import mask_pixels
+
+    def channel(d):
+        if not d or not d.get("tex"):
+            return None
+        try:
+            with Image.open(d["tex"]) as im:
+                return im.convert("RGBA").getchannel(d["channel"])
+        except OSError as e:
+            print(f"Mask skipped: {d['tex']} ({e})")
+            return None
+
+    def brightness(path):
+        if not path:
+            return None
+        try:
+            with Image.open(path) as im:
+                r, g, b = im.convert("RGB").split()
+                return ImageChops.lighter(ImageChops.lighter(r, g), b)
+        except OSError as e:
+            print(f"Mask skipped: {path} ({e})")
+            return None
+
+    own, glob, bright = channel(spec), channel(spec.get("global")), brightness(spec.get("bright"))
+    big = [im.size for im in (own, glob, bright) if im]
+    w, h = max(big) if big else (4, 4)
+    f = min(1.0, max_side / max(w, h))
+    size = (max(1, int(w * f)), max(1, int(h * f)))
+    if own and spec.get("st"):
+        own = tiled(own, spec["st"], size)
+    data = [im.resize(size, Image.LANCZOS).tobytes() if im else None for im in (own, glob, bright)]
+    buf = io.BytesIO()
+    Image.frombytes("L", size, mask_pixels(spec, data[0], data[1], size[0] * size[1], data[2])).convert("RGB").save(buf, "PNG", optimize=True)
+    return buf.getvalue()
+
+
 _BLENDER_SUFFIX = re.compile(r"\.\d{3}$")
 
 
 _TILE_SUFFIX = re.compile(r"#t\d+_\d+$")
+
+
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+PNG_CHANNELS = {0: 1, 2: 3, 4: 2, 6: 4}
+
+
+def png_rows(raw: bytes, stride: int, bpp: int, height: int):
+    """Rows of an unpacked, not interlaced PNG without their row filter."""
+    prev = bytearray(stride)
+    for y in range(height):
+        at = y * (stride + 1)
+        kind, row = raw[at], bytearray(raw[at + 1:at + 1 + stride])
+        if kind == 1:
+            for i in range(bpp, stride):
+                row[i] = (row[i] + row[i - bpp]) & 255
+        elif kind == 2:
+            row = bytearray((a + b) & 255 for a, b in zip(row, prev))
+        elif kind == 3:
+            for i in range(stride):
+                row[i] = (row[i] + ((row[i - bpp] if i >= bpp else 0) + prev[i] >> 1)) & 255
+        elif kind == 4:
+            for i in range(stride):
+                a, b, c = (row[i - bpp], prev[i], prev[i - bpp]) if i >= bpp else (0, prev[i], 0)
+                pa, pb, pc = abs(b - c), abs(a - c), abs(a + b - 2 * c)
+                row[i] = (row[i] + (a if pa <= pb and pa <= pc else b if pb <= pc else c)) & 255
+        yield row
+        prev = row
+
+
+def png_to_8bit(data: bytes) -> bytes:
+    """A PNG with 16 bits per channel as one with 8 (several times smaller, no visible difference); others unchanged."""
+    if data[:8] != PNG_SIGNATURE:
+        return data
+    w, h, depth, color, _, _, interlace = struct.unpack(">IIBBBBB", data[16:29])
+    if depth != 16 or interlace or color not in PNG_CHANNELS:
+        return data
+    off, idat, keep = 8, [], []
+    while off + 8 <= len(data):
+        n, kind = struct.unpack(">I4s", data[off:off + 8])
+        if kind == b"IDAT":
+            idat.append(data[off + 8:off + 8 + n])
+        elif kind in (b"sRGB", b"gAMA", b"cHRM", b"iCCP"):  # how the values are meant; must stay the same
+            keep.append((kind, data[off + 8:off + 8 + n]))
+        off += 12 + n
+    ch = PNG_CHANNELS[color]
+    cost = bytes(min(x, 256 - x) for x in range(256))
+    out, prev = bytearray(), bytes(w * ch)
+    for row in png_rows(zlib.decompress(b"".join(idat)), w * ch * 2, ch * 2, h):
+        row = bytes((a * 65280 + b * 255 + 32895) >> 16 for a, b in zip(row[::2], row[1::2]))  # rounded value / 257
+        sub = bytes((a - b) & 255 for a, b in zip(row, bytes(ch) + row))
+        up = bytes((a - b) & 255 for a, b in zip(row, prev))
+        kind, best = min(((0, row), (1, sub), (2, up)), key=lambda x: sum(x[1].translate(cost)))
+        out.append(kind)
+        out += best
+        prev = row
+    chunk = lambda k, d: struct.pack(">I", len(d)) + k + d + struct.pack(">I", zlib.crc32(k + d))  # noqa: E731
+    return PNG_SIGNATURE + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, color, 0, 0, 0)) + \
+        b"".join(chunk(k, d) for k, d in keep) + chunk(b"IDAT", zlib.compress(bytes(out), 9)) + chunk(b"IEND", b"")
+
+
+def shrink_images(js: dict, binary: bytes) -> tuple[bytes, int]:
+    """Writes 16-bit images as 8-bit and packs the buffer again; returns (buffer, saved bytes). The mod does not share
+    files above 60 MB, and 16-bit textures alone were 30 MB of Ember."""
+    new = {}
+    for im in js.get("images", []):
+        v = im.get("bufferView")
+        if v is not None and v not in new:
+            view = js["bufferViews"][v]
+            at = view.get("byteOffset", 0)
+            old = binary[at:at + view["byteLength"]]
+            small = png_to_8bit(old)
+            if len(small) < len(old):
+                new[v] = small
+    if not new:
+        return binary, 0
+    packed = repack(js, binary, new)
+    return packed, len(binary) - len(packed)
+
+
+def repack(js: dict, binary: bytes, new: dict) -> bytes:
+    """Writes the buffer again with new contents for some buffer views (index -> bytes; b"" = no longer used)."""
+    parts, size = [], 0
+    for i, view in enumerate(js["bufferViews"]):
+        at = view.get("byteOffset", 0)
+        data = new[i] if i in new else binary[at:at + view["byteLength"]]
+        view["byteOffset"], view["byteLength"] = size, len(data)
+        data += b"\0" * (-len(data) % 4)
+        parts.append(data)
+        size += len(data)
+    js["buffers"][0]["byteLength"] = size
+    return b"".join(parts)
+
+
+FIT_BYTES = 57 * 1024 * 1024  # the mod does not share files above 60 MB
+
+
+def fit_size(js: dict, binary: bytes, limit: int = FIT_BYTES) -> tuple[bytes, int]:
+    """Makes a file that is too big to share fit: equal images are stored once, then the biggest textures are halved, down
+    to 512 pixels; normal maps and masks first, colours only after them. Returns (buffer, halved images)."""
+    if len(binary) <= limit:
+        return binary, 0
+    from PIL import Image  # noqa: PLC0415
+    import io  # noqa: PLC0415
+
+    def content(v):
+        at = js["bufferViews"][v].get("byteOffset", 0)
+        return binary[at:at + js["bufferViews"][v]["byteLength"]]
+
+    first, new = {}, {}
+    for im in js.get("images", []):
+        v = im.get("bufferView")
+        if v is None:
+            continue
+        keep = first.setdefault(content(v), v)
+        if keep != v:
+            im["bufferView"], new[v] = keep, b"\0\0\0\0"  # an empty view is not allowed
+    colours = set()
+    for m in js.get("materials", []):
+        t = (m.get("pbrMetallicRoughness", {}).get("baseColorTexture") or {}).get("index")
+        if t is not None:
+            colours.add(js["images"][js["textures"][t]["source"]].get("bufferView"))
+    size = len(binary) - sum(js["bufferViews"][v]["byteLength"] - 4 for v in new)
+    halved = 0
+    mime = {im["bufferView"]: im.get("mimeType") for im in js.get("images", []) if "bufferView" in im}
+    for v in sorted(first.values(), key=lambda v: (v in colours, -js["bufferViews"][v]["byteLength"])):
+        if size <= limit:
+            break
+        if mime.get(v) != "image/png":
+            continue
+        old = content(v)
+        with Image.open(io.BytesIO(old)) as im:
+            if max(im.size) <= 512 or im.mode not in ("RGB", "RGBA", "L", "LA"):
+                continue
+            buf = io.BytesIO()
+            im.resize((max(1, im.size[0] // 2), max(1, im.size[1] // 2)), Image.LANCZOS).save(buf, "PNG", optimize=True)
+        if len(buf.getvalue()) < len(old):
+            new[v] = buf.getvalue()
+            size -= len(old) - len(new[v])
+            halved += 1
+    return repack(js, binary, new), halved
 
 
 def canonical_material(name: str) -> str:
@@ -144,6 +345,9 @@ def spec_lookup(name: str, by_name: dict):
     (…#t<row>_<col>) use the values of their material."""
     if name in by_name:
         return by_name[name]
+    untiled = _TILE_SUFFIX.sub("", name)  # "Body_Material.001#t0_1": the FBX name itself may end in .001
+    if untiled in by_name:
+        return by_name[untiled]
     return by_name.get(_TILE_SUFFIX.sub("", canonical_material(name)))
 
 
@@ -177,6 +381,43 @@ def embed_icons(js: dict, binary: bytes, expr: dict, encode=encode_image) -> byt
     return binary
 
 
+VARIANT_SEP = "@v"  # <slot>@v<k>: material the menu swaps in (same names as blender_export.variant_material_name)
+
+
+def base_slot(slot: str) -> str:
+    return slot.split(VARIANT_SEP)[0]
+
+
+def with_variants(spec: dict) -> dict:
+    """Spec with the swapped-in materials as extra slots (<slot>@v<k>), so toon, alpha, colour and decal values
+    are looked up for them like for any material."""
+    variants = spec.get("variants") or {}
+    if not variants:
+        return spec
+    meshes = {}
+    for mesh, ms in spec.get("meshes", {}).items():
+        slots = dict(ms.get("slots", {}))
+        for slot, lst in variants.get(mesh, {}).items():
+            for k, v in enumerate(lst):
+                slots[f"{slot}{VARIANT_SEP}{k}"] = v["slot"]
+        meshes[mesh] = dict(ms, slots=slots)
+    return dict(spec, meshes=meshes)
+
+
+def add_variant_extras(js: dict, spec: dict) -> int:
+    """Marks the swapped-in materials (extras.avatarSkinsVariant: mesh, slot, Unity material name); the mod puts them
+    on the slot when a menu entry asks for that material. Returns the count."""
+    names = {f"{mesh}_{slot}{VARIANT_SEP}{k}": {"mesh": mesh, "slot": slot, "name": v["name"]}
+             for mesh, slots in (spec.get("variants") or {}).items() for slot, lst in slots.items() for k, v in enumerate(lst)}
+    n = 0
+    for m in js.get("materials", []):
+        v = names.get(canonical_material(m.get("name", "")))
+        if v:
+            m.setdefault("extras", {})["avatarSkinsVariant"] = v
+            n += 1
+    return n
+
+
 def add_expressions(js: dict, expr: dict) -> int:
     """In-game menu (task 003): extras.avatarSkins.expressions, and on each material the slot name it belongs to
     (extras.avatarSkinsSlot, as used in the effects). Returns the number of menu entries."""
@@ -184,10 +425,13 @@ def add_expressions(js: dict, expr: dict) -> int:
     if not controls:
         return 0
     out = {"controls": controls}
+    if expr.get("base"):
+        out["base"] = expr["base"]
     if expr.get("icons"):
         out["icons"] = expr["icons"]
     js.setdefault("extras", {}).setdefault("avatarSkins", {})["expressions"] = out
     mats, meshes = js.get("materials", []), js.get("meshes", [])
+    used = effect_slots(controls)
     for node in js.get("nodes", []):
         if "mesh" not in node:
             continue
@@ -196,10 +440,36 @@ def add_expressions(js: dict, expr: dict) -> int:
             if "material" not in prim:
                 continue
             m = mats[prim["material"]]
-            name = canonical_material(m.get("name", ""))
-            if name.startswith(prefix):
-                m.setdefault("extras", {})["avatarSkinsSlot"] = name[len(prefix):]
+            slot = menu_slot(m.get("name", ""), prefix, used.get(node.get("name", ""), set()))
+            if slot is not None:
+                m.setdefault("extras", {})["avatarSkinsSlot"] = slot
     return len(controls)
+
+
+def effect_slots(controls: list) -> dict[str, set]:
+    """Mesh -> slot names the menu effects use (colors, decals, materials …)."""
+    res: dict[str, set] = {}
+    for c in controls:
+        for e in c.get("effects") or []:
+            for v in e.values():
+                if isinstance(v, dict):
+                    for mesh, slots in v.items():
+                        if isinstance(slots, dict):
+                            # also without the tile: ANZO "Material.016#t0_0" lost its ".016" and the entry did nothing
+                            res.setdefault(mesh, set()).update(slots, (_TILE_SUFFIX.sub("", s) for s in slots))
+    return res
+
+
+def menu_slot(mat_name: str, prefix: str, used: set) -> str | None:
+    """Slot name of a glb material as the effects use it. FBX slot names may end in ".001" themselves (mizuki's body
+    "Material.001"): such a name stays when the menu uses it; otherwise Blender's duplicate suffix goes. A split-off
+    UV tile keeps its "#t<row>_<col>"."""
+    m = _TILE_SUFFIX.search(mat_name)
+    base, tile = (mat_name[:m.start()], m.group(0)) if m else (mat_name, "")
+    if not base.startswith(prefix):
+        return None
+    raw = base[len(prefix):]
+    return (raw if raw in used else _BLENDER_SUFFIX.sub("", raw)) + tile
 
 
 def set_alpha_modes(js: dict, spec: dict) -> dict[str, int]:
@@ -220,6 +490,8 @@ def set_alpha_modes(js: dict, spec: dict) -> dict[str, int]:
         m.pop("alphaCutoff", None)
         if mode == "MASK":
             m["alphaCutoff"] = float(s.get("alpha_cutoff", 0.5))
+        if mode == "BLEND" and s.get("zwrite"):  # value = alpha below which nothing is drawn (it would still hide what is behind)
+            m.setdefault("extras", {})["avatarSkinsZWrite"] = round(min(0.99, max(0.02, float(s.get("alpha_cutoff") or 0))), 4)
         if mode != "OPAQUE":
             pbr = m.setdefault("pbrMetallicRoughness", {})
             f = list(pbr.get("baseColorFactor", [1.0, 1.0, 1.0, 1.0]))
@@ -260,7 +532,7 @@ def add_toon(js: dict, binary: bytes, spec: dict, max_side: int = 512, encode=en
     Material names in the glb: <Mesh>_<FBX material>. Dark emissions (strength 0) only stay where the menu
     turns them up. Returns (new BIN, number of materials)."""
     from toon_params import replace_textures
-    by_name = {f"{mesh}_{slot}": runtime_toon(s["toon"], f"{mesh}_{slot}", expr)
+    by_name = {f"{mesh}_{slot}": runtime_toon(s["toon"], f"{mesh}_{base_slot(slot)}", expr)
                for mesh, ms in spec.get("meshes", {}).items() for slot, s in ms.get("slots", {}).items()
                if s.get("toon") is not None}
     cache: dict[tuple, int] = {}
@@ -335,16 +607,16 @@ def set_bone_scales(js: dict, bones: dict) -> list[str]:
 
 def add_color_defaults(js: dict, spec: dict, expr: dict) -> int:
     """Materials whose colour the menu changes (effects "colors"): the default hue, tint and colour adjust as
-    extras.avatarSkinsColor, applied by the shader (the export leaves them out of the texture). Returns the count."""
+    extras.avatarSkinsColor (with the alpha mod), applied by the shader (the export leaves them out of the texture). Returns the count."""
     from viewer import adjust_triple  # noqa: PLC0415
     by_name = {}
     for c in expr.get("controls", []):
         for e in c.get("effects", []):
             for mesh, slots in e.get("colors", {}).items():
                 for slot in slots:
-                    s = spec.get("meshes", {}).get(mesh, {}).get("slots", {}).get(slot)
-                    if s is not None:
-                        by_name[f"{mesh}_{slot}"] = s
+                    for key, s in spec.get("meshes", {}).get(mesh, {}).get("slots", {}).items():
+                        if base_slot(key) == slot:  # with its swapped-in materials
+                            by_name[f"{mesh}_{key}"] = s
     n = 0
     for m in js.get("materials", []):
         s = spec_lookup(m.get("name", ""), by_name)
@@ -353,7 +625,7 @@ def add_color_defaults(js: dict, spec: dict, expr: dict) -> int:
         color = list(s.get("color") or [1, 1, 1])
         m.setdefault("extras", {})["avatarSkinsColor"] = {
             "hue": round(float(s.get("hue_shift", 0.0)) % 1.0, 4), "tint": [float(x) for x in color[:3]],
-            "adjust": adjust_triple(s.get("color_adjust"))}
+            "adjust": adjust_triple(s.get("color_adjust")), "alphaMod": round(float(s.get("alpha_mod", 0.0)), 4)}
         n += 1
     return n
 
@@ -370,7 +642,7 @@ def add_runtime_decals(js: dict, binary: bytes, spec: dict, expr: dict, encode=e
     by_name = {}
     for mesh, ms in spec.get("meshes", {}).items():
         for slot, s in ms.get("slots", {}).items():
-            if f"{mesh}_{slot}" in names and s.get("decals"):
+            if f"{mesh}_{base_slot(slot)}" in names and s.get("decals"):
                 by_name[f"{mesh}_{slot}"] = s
     cache: dict[str, int] = {}
 
@@ -429,7 +701,10 @@ def main(argv):
             expr = json.load(f)
     if spec_path:
         with open(spec_path, encoding="utf-8") as f:
-            spec = json.load(f)
+            spec = with_variants(json.load(f))
+        nv = add_variant_extras(js, spec)
+        if nv:
+            print(f"Material variants: {nv}")
         binary, n = add_toon(js, binary, spec, expr=expr)
         print(f"Alpha modes: {set_alpha_modes(js, spec)}")
         set_scale(js, spec.get("scale", 1.0))
@@ -449,6 +724,13 @@ def main(argv):
         used = {c.get("icon", -1) for c in expr.get("controls", [])}
         used |= {i for c in expr.get("controls", []) for i in c.get("option_icons", [])} | set(expr["icons"].values())
         print(f"Menu entries for the game: {add_expressions(js, expr)} (icons: {len(used - {-1})})")
+    binary, saved = shrink_images(js, binary)
+    if saved > 0:
+        print(f"16-bit images stored with 8 bits: {saved / 1048576:.1f} MB less")
+    before = len(binary)
+    binary, n = fit_size(js, binary)
+    if len(binary) < before:
+        print(f"Too big to share, made smaller: {before / 1048576:.1f} → {len(binary) / 1048576:.1f} MB, {n} textures halved")
     with open(dst, "wb") as f:
         f.write(write_glb(js, binary))
     print(f"VRM geschrieben: {dst}, Knochen: {len(human) - len(missing)}" + (f", fehlend: {missing}" if missing else ""))

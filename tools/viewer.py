@@ -26,16 +26,23 @@ def adjust_triple(adj: dict | None) -> list[float]:
     return [float(adj.get("gamma", 1.0)), float(adj.get("saturation", 0.0)), float(adj.get("brightness", 0.0))]
 
 
+def material_name(slot: dict) -> str:
+    """Unity material file name without .mat ("" when the slot has none)."""
+    m = os.path.basename(slot.get("unity_material") or "")
+    return m[:-4] if m.lower().endswith(".mat") else m
+
+
 def toon_runtime(toon: dict) -> dict:
     """Toon values the menu sets at runtime: RGB mask layers [rgba] and matcaps [rgba, mix] by number, glitter brightness,
     post processing [hue, saturation, brightness]."""
     cols = lambda c: [float(x) for x in (list(c) + [1.0])[:4]]
     rgb = toon.get("rgbMask") or {}
     res = {"rgbmasks": {str(l["index"]): cols(l.get("color", [1, 1, 1, 1])) for l in rgb.get("layers", [])},
-           # matcap [rgba, (replace, multiply, add, screen)]; invisible ones too (mix 0): FERN "Latex White" colours
+           # matcap [rgba, (replace, multiply, add, screen), hue, intensity]; invisible ones too (mix 0): FERN "Latex White" colours
            # the latex matcaps while "Latex Suit" is off
            "matcaps": {str(m.get("index", i)): [cols(m.get("color", [1, 1, 1, 1])),
-                                                [float(m.get(k, 0.0)) if matcap_visible(m) else 0.0 for k in MATCAP_BLENDS]]
+                                                [float(m.get(k, 0.0)) if matcap_visible(m) else 0.0 for k in MATCAP_BLENDS],
+                                                float(m.get("hue", 0.0)), float(m.get("intensity", 1.0))]
                        for i, m in enumerate(toon.get("matcap", []))}}
     if toon.get("glitter"):
         res["glitter"] = float(toon["glitter"].get("brightness", 0.0))
@@ -59,6 +66,8 @@ def viewer_state(spec: dict) -> dict:
                 "hue": float(s.get("hue_shift", 0.0)),
                 "color": [float(c) for c in (s.get("color") or [1, 1, 1])[:3]],
                 "adjust": adjust_triple(s.get("color_adjust")),
+                "alpha_mod": float(s.get("alpha_mod", 0.0)),  # Poiyomi _AlphaMod (FERN "Lenses Dark")
+                "material": material_name(s),  # Unity material the slot shows (the FX may swap it)
                 # by Poiyomi number: decal [alpha, rgba, hue], emission [rgb, strength, hue] (menu at runtime)
                 "decals": {str(d.get("index", i)): [float(d.get("alpha", 1.0)), [float(c) for c in d.get("color", [1, 1, 1, 1])],
                                                     float(d.get("hue", 0.0))] for i, d in enumerate(s.get("decals", []))},

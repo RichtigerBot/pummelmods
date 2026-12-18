@@ -41,6 +41,12 @@ namespace AvatarSkins
             public float Strength, Hue;
             public bool BaseColor, Replace;
             public float[] Pan = { 0, 0 }, MaskPan = { 0, 0 };
+            /// <summary>Tiling and offset of map and mask.</summary>
+            public float[] MapSt = { 1, 1, 0, 0 }, MaskSt = { 1, 1, 0, 0 };
+            /// <summary>Blinking: smallest and largest factor, speed, time offset.</summary>
+            public float[] Blink = { 1, 1, 0, 0 };
+            /// <summary>Light based: factor in the dark and in the light, brightness where it starts and ends.</summary>
+            public float[] LightBased = { 1, 1, 0, 1 };
         }
 
         public sealed class GlitterData
@@ -164,6 +170,10 @@ namespace AvatarSkins
                         Strength = F(e["strength"], 0), Hue = F(e["hue"], 0),
                         BaseColor = (bool?)e["baseColor"] ?? false, Replace = (bool?)e["replace"] ?? false,
                         Pan = Vec(e["pan"], 2), MaskPan = Vec(e["maskPan"], 2),
+                        MapSt = e["mapSt"] is JArray ? Vec(e["mapSt"], 4) : new float[] { 1, 1, 0, 0 },
+                        MaskSt = e["maskSt"] is JArray ? Vec(e["maskSt"], 4) : new float[] { 1, 1, 0, 0 },
+                        Blink = e["blink"] is JArray ? Vec(e["blink"], 4) : new float[] { 1, 1, 0, 0 },
+                        LightBased = e["lightBased"] is JArray ? Vec(e["lightBased"], 4) : new float[] { 1, 1, 0, 1 },
                     });
                 }
             if (t["glitter"] is JObject g)

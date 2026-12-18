@@ -6,6 +6,8 @@ RGBA colour masks and part of the post processing (tint, hue, saturation, bright
 """
 from __future__ import annotations
 
+import colorsys
+import json
 import math
 import re
 
@@ -35,7 +37,25 @@ class Props:
             return float(self.floats[f"{name}_{self.suffix}"])
         return float(self.floats.get(name, default))
 
+    def theme(self, name: str, color: list[float]) -> list[float]:
+        """Poiyomi "Global Theme": a colour with a theme index 1–4 shows that theme colour (its hue, saturation and value
+        shifted) instead of its own; alpha stays. Higher ones need AudioLink, which the game does not have."""
+        i = int(self.f(f"{name}ThemeIndex")) - 1
+        if not 0 <= i <= 3:
+            return color
+        rgb = self.c(f"_GlobalThemeColor{i}")[:3]
+        k = max(max(rgb), 1.0)  # HDR: Poiyomi takes the exposure off first
+        h, s, v = colorsys.rgb_to_hsv(*(max(x, 0.0) / k for x in rgb))
+        clamp = lambda x: max(0.0, min(1.0, x))  # noqa: E731
+        rgb = colorsys.hsv_to_rgb((h + self.f(f"_GlobalThemeHue{i}")) % 1.0, clamp(s + self.f(f"_GlobalThemeSaturation{i}")),
+                                  clamp(v + self.f(f"_GlobalThemeValue{i}")))
+        return [round(x * k, 4) for x in rgb] + list(color[3:])
+
     def c(self, name: str, default=(1.0, 1.0, 1.0, 1.0)) -> list[float]:
+        color = self._c(name, default)
+        return color if name.startswith("_GlobalTheme") else self.theme(name, color)
+
+    def _c(self, name: str, default) -> list[float]:
         if self.suffix and f"{name}_{self.suffix}" in self.colors:
             return [round(float(x), 4) for x in self.colors[f"{name}_{self.suffix}"]]
         return [round(float(x), 4) for x in self.colors.get(name, default)]
@@ -45,6 +65,48 @@ class Props:
 
     def on(self, name: str) -> bool:
         return self.f(name) >= 0.5
+
+
+MASK_PREFIX = "mask:"  # a "texture path" that stands for a calculated mask (JSON behind it), see mask_pixels
+
+# Poiyomi "Global Mask" blending: own mask a, global mask b (both 0–1)
+MASK_BLENDS = {0: lambda a, b: b, 1: lambda a, b: a - b, 2: lambda a, b: a * b, 3: lambda a, b: a / b if b else 1.0,
+               4: min, 5: max, 6: lambda a, b: (a + b) / 2, 7: lambda a, b: a + b}
+
+
+def mask(p: Props, name: str, invert: str, global_name: str, channel: str | None = None) -> str | None:
+    """Mask of an effect: the texture path, or a MASK_PREFIX string when the mod's shader (red channel only) cannot use
+    the texture as it is: other channel, inverted, or joined with one of the 16 channels of the material's four
+    "Global Mask" textures (Sable: without it the tattoo glow covers the whole skin). Global masks only on UV0."""
+    tex = p.t(name)
+    ch, inv = int(p.f(channel or f"{name}Channel")) % 4, p.on(invert)
+    n = int(p.f(global_name))
+    glob = None
+    if 1 <= n <= 16 and int(p.f(f"_GlobalMaskTexture{(n - 1) // 4}UV")) == 0:
+        blend = int(p.f(f"{global_name}BlendType", 2))
+        glob = {"tex": p.t(f"_GlobalMaskTexture{(n - 1) // 4}"), "channel": (n - 1) % 4, "blend": blend if blend in MASK_BLENDS else 2}
+        if glob["tex"] is None and glob["blend"] == 2:
+            glob = None  # no texture = white: changes nothing
+    if not inv and glob is None and (ch == 0 or tex is None):
+        return tex
+    return MASK_PREFIX + json.dumps({"tex": tex, "channel": ch, "invert": inv, "global": glob}, sort_keys=True)
+
+
+def mask_pixels(spec: dict, own: bytes | None, glob: bytes | None, n: int, bright: bytes | None = None) -> bytes:
+    """n grey values of a calculated mask; own/glob = the channel's values (None = no texture, white), bright = brightness
+    of a colour texture that is multiplied in."""
+    blend = MASK_BLENDS[spec["global"]["blend"]] if spec.get("global") else None
+    res = bytearray(n)
+    for i in range(n):
+        a = own[i] / 255 if own else 1.0
+        if spec.get("invert"):
+            a = 1.0 - a
+        if blend:
+            a = blend(a, glob[i] / 255 if glob else 1.0)
+        if bright:
+            a = max(0.0, min(1.0, a)) * bright[i] / 255
+        res[i] = int(max(0.0, min(1.0, a)) * 255 + 0.5)
+    return bytes(res)
 
 
 def _hue(p: Props, enabled: str, value: str) -> float:
@@ -73,6 +135,11 @@ def rims(p: Props) -> list[dict]:
         if not p.on(enable):
             continue
         pre = f"_Rim{n}"
+        rim_mask = mask(p, f"{pre}Mask", f"{pre}MaskInvert", f"{pre}GlobalMask")
+        if p.t(f"{pre}Tex"):  # colour texture of the rim light: its brightness goes into the mask (Zephyr: black = no light)
+            spec = json.loads(rim_mask[len(MASK_PREFIX):]) if (rim_mask or "").startswith(MASK_PREFIX) else \
+                {"tex": rim_mask, "channel": 0, "invert": False, "global": None}
+            rim_mask = MASK_PREFIX + json.dumps({**spec, "bright": p.t(f"{pre}Tex")}, sort_keys=True)
         res.append({
             "mode": rim_mode(p, n),
             "color": p.c(f"{pre}LightColor"),
@@ -82,7 +149,7 @@ def rims(p: Props) -> list[dict]:
             "baseMix": round(p.f(f"{pre}BaseColorMix", 0.0), 4),
             "blend": round(p.f(f"{pre}BlendStrength", 1.0), 4),
             "power": round(p.f(f"{pre}Power", 1.0), 4),
-            "mask": p.t(f"{pre}Mask"),
+            "mask": rim_mask,
         })
     return res[:MAX_RIM]
 
@@ -97,7 +164,7 @@ def matcaps(p: Props) -> list[dict]:
         entry = {
             "index": i,  # Poiyomi matcap number 0–3 (key of the menu effects)
             "tex": p.t(pre),
-            "mask": p.t(f"{pre}Mask"),
+            "mask": mask(p, f"{pre}Mask", f"{pre}MaskInvert", f"{pre}MaskGlobalMask"),
             "color": p.c(f"{pre}Color"),
             "intensity": round(p.f(f"{pre}Intensity", 1.0), 4),
             "border": round(p.f(f"{pre}Border", 0.43), 4),
@@ -123,19 +190,84 @@ def matcap_visible(m: dict) -> bool:
 MATCAP_BLENDS = ("replace", "multiply", "add", "screen")
 
 
-def emissions(p: Props) -> list[dict]:
-    res = []
+def standard_emission(p: Props, keywords) -> list[dict]:
+    """Unity Standard / VRChat Mobile emission (task 018: 52 slots in 3 of 93 projects lost it): on with the _EMISSION
+    keyword, HDR _EmissionColor times _EmissionMap. Only for shaders without Poiyomi's _EnableEmission."""
+    if "_EMISSION" not in keywords or "_EnableEmission" in p.floats:
+        return []
+    color = p.c("_EmissionColor", (0.0, 0.0, 0.0, 1.0))
+    if max(color[:3]) <= 0:
+        return []
+    color, level = emission_level(color, 1.0)
+    return [{"index": 0, "map": p.t("_EmissionMap"), "mask": None, "color": color, "strength": level,
+             "baseColor": False, "replace": False, "pan": [0.0, 0.0], "maskPan": [0.0, 0.0], "hue": 0.0}]
+
+
+def saturate(color: list[float], amount: float) -> list[float]:
+    """Poiyomi's emission saturation (-1 = grey), here on the colour only: exact for grey emission maps."""
+    if abs(amount) < 1e-4:
+        return color
+    grey = 0.3 * color[0] + 0.59 * color[1] + 0.11 * color[2]
+    return [round(max(0.0, x + (grey - x) * -amount), 4) for x in color[:3]] + list(color[3:])
+
+
+def tiling(tex_st: dict | None, name: str) -> list[float]:
+    return [round(float(x), 5) for x in (tex_st or {}).get(name, IDENTITY_ST)]
+
+
+def pulse(p: Props, n: str, strength: float, peak: float) -> tuple[float, dict]:
+    """Poiyomi "Blinking" (sine between two factors) and "Light Based" (other factor in the light than in the dark) of an
+    emission: (strength at the brightest point, values for the shader with both factors relative to it). peak = brightest
+    colour component. The softly limited strength stays the limit, so the factors shrink along with it."""
+    blink = glow = None
+    if p.on(f"_EmissionBlinkingEnabled{n}"):
+        blink = [max(p.f(f"_EmissiveBlink_Min{n}", 0.0), 0.0), max(p.f(f"_EmissiveBlink_Max{n}", 1.0), 0.0)]
+    if p.on(f"_EnableGITDEmission{n}"):
+        glow = [max(p.f(f"_GITDEMinEmissionMultiplier{n}", 1.0), 0.0), max(p.f(f"_GITDEMaxEmissionMultiplier{n}", 0.0), 0.0)]
+    top_b, top_g = max(blink or [1.0]), max(glow or [1.0])
+    top = strength * top_b * top_g
+
+    def share(x):
+        if peak * top > 0:
+            return round(emission_level([peak] * 3, strength * x)[1] / emission_level([peak] * 3, top)[1], 4)
+        return round(x / (top_b * top_g), 4) if top_b * top_g > 0 else 0.0
+    out = {}
+    if blink:
+        out["blink"] = [share(blink[0] * top_g), share(blink[1] * top_g),
+                        round(p.f(f"_EmissiveBlink_Velocity{n}", 4.0), 4), round(p.f(f"_EmissionBlinkingOffset{n}"), 4)]
+    if glow:
+        out["lightBased"] = [share(glow[0] * top_b), share(glow[1] * top_b),
+                             round(p.f(f"_GITDEMinLight{n}", 0.0), 4), round(p.f(f"_GITDEMaxLight{n}", 1.0), 4)]
+    return top, out
+
+
+def emissions(p: Props, keywords=frozenset(), tex_st: dict | None = None) -> list[dict]:
+    res = standard_emission(p, keywords)
+    for e in res:
+        if tiling(tex_st, "_EmissionMap") != list(IDENTITY_ST):
+            e["mapSt"] = tiling(tex_st, "_EmissionMap")
     for i, n in enumerate(("", "1", "2", "3")):
         if not p.on(f"_EnableEmission{n}"):
             continue
         strength = max(p.f(f"_EmissionStrength{n}"), 0.0)
-        color = p.c(f"_EmissionColor{n}")
+        color = saturate(p.c(f"_EmissionColor{n}"), p.f(f"_EmissionSaturation{n}") if p.on(f"_EmissionHueShiftEnabled{n}") else 0.0)
+        strength, extra = pulse(p, n, strength, max(color[:3]))
+        emask = mask(p, f"_EmissionMask{n}", f"_EmissionMaskInvert{n}", f"_EmissionMask{i}GlobalMask")
+        map_st, mask_st = tiling(tex_st, f"_EmissionMap{n}"), tiling(tex_st, f"_EmissionMask{n}")
+        if emask and emask.startswith(MASK_PREFIX) and mask_st != list(IDENTITY_ST):
+            spec = json.loads(emask[len(MASK_PREFIX):])
+            if spec["global"] and spec["tex"]:  # the global mask is not tiled: the tiling goes into the calculated mask
+                emask, mask_st = MASK_PREFIX + json.dumps(dict(spec, st=mask_st), sort_keys=True), list(IDENTITY_ST)
+        if map_st != list(IDENTITY_ST):
+            extra["mapSt"] = map_st
+        if mask_st != list(IDENTITY_ST):
+            extra["maskSt"] = mask_st
         # dark emissions stay (strength 0): the menu may turn them up; vrm_patch drops them elsewhere
         color, level = emission_level(color, strength) if max(color[:3]) > 0 else (list(color[:3]) + list(color[3:]), 0.0)
         res.append({
             "index": i,
             "map": p.t(f"_EmissionMap{n}"),
-            "mask": p.t(f"_EmissionMask{n}"),
+            "mask": emask,
             "color": color,
             "strength": level,
             "baseColor": p.on(f"_EmissionBaseColorAsMap{n}"),
@@ -143,6 +275,7 @@ def emissions(p: Props) -> list[dict]:
             "pan": [round(x, 4) for x in p.c(f"_EmissionMap{n}Pan", (0, 0, 0, 0))[:2]],
             "maskPan": [round(x, 4) for x in p.c(f"_EmissionMask{n}Pan", (0, 0, 0, 0))[:2]],
             "hue": _hue(p, f"_EmissionHueShiftEnabled{n}", f"_EmissionHueShift{n}"),
+            **extra,
         })
     res.sort(key=lambda e: e["strength"] <= 0)  # bright ones first when more than MAX_EMISSION are on
     return res[:MAX_EMISSION]
@@ -155,7 +288,7 @@ def glitter(p: Props) -> dict | None:
     mm = p.c("_GlitterMinMaxSize", (0.1, 0.5, 0, 1))
     return {
         "color": p.c("_GlitterColor"),
-        "mask": p.t("_GlitterMask"),
+        "mask": mask(p, "_GlitterMask", "_GlitterMaskInvert", "_GlitterMaskGlobalMask"),
         "frequency": round(p.f("_GlitterFrequency", 300), 4),
         "size": round(p.f("_GlitterSize", 0.3), 4),
         "minMaxSize": [round(mm[0], 4), round(mm[1], 4)],
@@ -246,8 +379,16 @@ def alpha(p: Props, tex_st: dict) -> dict:
     mode = int(p.f("_Mode"))
     if mode <= 0 or p.on("_AlphaForceOpaque"):  # Poiyomi sets alpha to 1 before clipping/blending
         return {"alpha_mode": "OPAQUE"}
-    res = {"alpha_mode": "MASK" if mode in CUTOUT_MODES else "BLEND",
-           "alpha_cutoff": visible_cutoff(p) if mode in CUTOUT_MODES | CLIPPED_BLEND_MODES else 0.0}
+    cutoff = visible_cutoff(p) if mode in CUTOUT_MODES | CLIPPED_BLEND_MODES else 0.0
+    if mode in CUTOUT_MODES and cutoff <= 0:
+        # clip(alpha - 0) removes nothing (Lesi's legs under an alpha map) unless alpha to coverage thins out the
+        # samples; the game draws without it, half coverage is the closest threshold (Muru's rings, ripped tank top)
+        if not p.on("_AlphaToCoverage") and not p.on("_AlphaToMask"):  # _AlphaToMask: Poiyomi 7
+            return {"alpha_mode": "OPAQUE"}
+        cutoff = 0.5
+    res = {"alpha_mode": "MASK" if mode in CUTOUT_MODES else "BLEND", "alpha_cutoff": cutoff}
+    if res["alpha_mode"] == "BLEND" and p.on("_ZWrite"):
+        res["zwrite"] = True  # parts of one mesh hide each other by depth (Rosary: the iris lies in front of the white)
     if abs(p.f("_AlphaMod")) > 1e-4:
         res["alpha_mod"] = round(p.f("_AlphaMod"), 4)
     mask, mask_mode = p.t("_AlphaMask"), int(p.f("_MainAlphaMaskMode", 2))
@@ -361,13 +502,14 @@ def lighting(p: Props) -> dict | None:
     return res
 
 
-def toon_params(floats: dict, colors: dict, textures: dict, suffix: str | None, tex_path, tex_st: dict | None = None) -> dict:
+def toon_params(floats: dict, colors: dict, textures: dict, suffix: str | None, tex_path, tex_st: dict | None = None,
+                keywords=frozenset()) -> dict:
     """Description for the toon shader. tex_path: guid -> file path or None; tex_st: tiling/offset per texture."""
     p = Props(floats, colors, textures, suffix, tex_path)
     res = {
         "rim": rims(p),
         "matcap": matcaps(p),
-        "emission": emissions(p),
+        "emission": emissions(p, keywords, tex_st),
     }
     n = normal(p, tex_st or {})
     if n:

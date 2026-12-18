@@ -1,6 +1,9 @@
+import json
 import os
 import sys
+import tempfile
 import unittest
+import types
 
 sys.path.insert(0, os.path.dirname(__file__))
 
@@ -281,6 +284,28 @@ class ToonTests(unittest.TestCase):
         self.assertLessEqual(level, toon_mod.EMISSION_CAP)
         self.assertAlmostEqual(L([1, 0, 0, 1], 0.5)[1], 0.5, delta=0.04)  # small values almost unchanged
 
+    def test_read_guid_without_meta(self):
+        from unity_assets import read_guid
+        self.assertIsNone(read_guid("/does/not/exist.prefab.meta"))
+
+    def test_standard_emission(self):
+        # VRChat Mobile / Unity Standard: on via the _EMISSION keyword, HDR _EmissionColor x _EmissionMap
+        tp = toon_mod.toon_params
+        colors = {"_EmissionColor": (2.0, 1.0, 0.0, 1.0)}
+        tex = {"_EmissionMap": "g1"}
+        path = {"g1": "/em.png"}.get
+        e = tp({}, colors, tex, None, path, keywords=frozenset({"_EMISSION"}))["emission"]
+        self.assertEqual(len(e), 1)
+        self.assertEqual(e[0]["map"], "/em.png")
+        self.assertEqual(e[0]["color"][:3], [1.0, 0.5, 0.0])
+        self.assertGreater(e[0]["strength"], 1.0)
+        self.assertEqual(tp({}, colors, tex, None, path)["emission"], [])  # keyword off
+        self.assertEqual(tp({}, {"_EmissionColor": (0, 0, 0, 1)}, tex, None, path,
+                            keywords=frozenset({"_EMISSION"}))["emission"], [])  # black
+        # Poiyomi: its own switch counts, not the keyword
+        self.assertEqual(tp({"_EnableEmission": 0}, colors, tex, None, path,
+                            keywords=frozenset({"_EMISSION"}))["emission"], [])
+
     def props(self):
         floats = {"_EnableRimLighting": 1, "_RimWidth": 0.7, "_RimBrightness": 0.5,
                   "_MatcapEnable": 1, "_MatcapIntensity": 1, "_MatcapAdd": 0.5,
@@ -486,8 +511,8 @@ class ViewerTests(unittest.TestCase):
         st = viewer.viewer_state(self.SPEC)
         m = st["meshes"]["Main"]
         self.assertEqual(m["slots"]["Hoodie"], {"hidden": False, "tiles": [[1, 2]], "uv": 1, "hue": 0.25, "color": [1.0, 0.5, 0.5],
-                                                  "adjust": [1.0, 0.0, 0.0], "decals": {}, "emissions": {}, "rgbmasks": {},
-                                                  "matcaps": {}})
+                                                  "adjust": [1.0, 0.0, 0.0], "alpha_mod": 0.0, "material": "", "decals": {}, "emissions": {},
+                                                  "rgbmasks": {}, "matcaps": {}})
         self.assertTrue(m["slots"]["Wings"]["hidden"])
         self.assertEqual(m["shapesByIndex"], {"3": 100.0})
         self.assertEqual(m["shapesByName"], {"Squish": 50.0})
@@ -557,6 +582,16 @@ class VrmTests(unittest.TestCase):
         bones = {b["bone"]: b["node"] for b in js2["extensions"]["VRM"]["humanoid"]["humanBones"]}
         self.assertEqual(bones["hips"], 0)
         self.assertIn("VRM", js2["extensionsUsed"])
+
+    def test_unity_numbered_bone_name(self):
+        # Koda: a mesh is called "Head", so Unity's meta names the bone "Head 1"; the glb has bone and mesh "Head"
+        human = dict(self._human(), Head="Head 1")
+        nodes = [{"name": "Head", "mesh": 0}] + [{"name": b} for b in self._human().values() if b != "b_Head"]
+        nodes.append({"name": "Head"})
+        js = {"nodes": nodes}
+        self.assertEqual(add_vrm(js, human, "x"), [])
+        bones = {b["bone"]: b["node"] for b in js["extensions"]["VRM"]["humanoid"]["humanBones"]}
+        self.assertEqual(bones["head"], len(nodes) - 1)  # the bone, not the mesh
 
     def test_required_bones(self):
         human = self._human()
@@ -751,6 +786,26 @@ class SampleFixTests(unittest.TestCase):
         self.assertEqual(be.triangle_budget(kuroshi, 0), {})        # 0 = off
         floor = be.triangle_budget({"A": 100000, "B": 1000}, 5000)  # unreachable: minimum ratio
         self.assertAlmostEqual(floor["A"], be.MIN_RATIO)
+
+    def test_remove_unused_slots(self):
+        be = self._blender_export()
+
+        class Mats(list):
+            def pop(self, index):
+                list.pop(self, index)
+                for p in polys:  # like Blender: faces above the removed slot move down
+                    if p.material_index > index:
+                        p.material_index -= 1
+
+        class Poly:
+            def __init__(self, i):
+                self.material_index = i
+
+        polys = [Poly(1), Poly(3), Poly(1)]
+        mesh = types.SimpleNamespace(materials=Mats(["a", "b", "c", "d", "e"]), polygons=polys)
+        self.assertEqual(be.remove_unused_slots(types.SimpleNamespace(data=mesh)), 3)
+        self.assertEqual(list(mesh.materials), ["b", "d"])
+        self.assertEqual([p.material_index for p in polys], [0, 1, 0])
 
     def test_strip_vertex_colors(self):
         be = self._blender_export()
@@ -1361,6 +1416,7 @@ class VrcStateTests(unittest.TestCase):
 
     def test_dissolve_needs_toggle(self):
         self.assertTrue(fully_dissolved({"_DissolveAlpha": 1}))
+        self.assertFalse(fully_dissolved({"_DissolveAlpha": 1}, masked=True))  # Astrid: only the feet
         self.assertFalse(fully_dissolved({"_DissolveAlpha": 1, "_EnableDissolve": 0}))
         self.assertTrue(fully_dissolved({"_DissolveAlpha_Shirt": 1, "_EnableDissolve": 1}))
 
@@ -1760,6 +1816,20 @@ MonoBehaviour:
         self.assertFalse(mesh_active(anim, "Body"))
         self.assertFalse(on_mesh("Springjoint L/BadRomance-Springjoint/Body", "Body", ["Springjoint L/BadRomance-Springjoint"]))
 
+    def test_renamed_object_is_an_alias(self):
+        # Kuroshi: the scene renames the FBX object "H - Hair" to "Hair 1"; the hair animations use "Hair 1"
+        from avatar_spec import mesh_active, mesh_aliases, on_mesh_or_alias
+        from project_config import Overrides
+        renderers = {"H - Hair": {"object_name": "Hair 1"}, "Body": {}, "Top": {"object_name": "Body"}}
+        self.assertEqual(mesh_aliases("H - Hair", renderers), ("Hair 1",))
+        self.assertEqual(mesh_aliases("Top", renderers), ())  # never another mesh's name
+        self.assertTrue(on_mesh_or_alias("Hair 1", "H - Hair", mesh_aliases("H - Hair", renderers)))
+        self.assertFalse(mesh_active({("Hair 1", "m_IsActive"): 0.0}, "H - Hair", alias=("Hair 1",)))
+        inner, outer = Overrides(), Overrides()
+        inner.names, outer.names = {5: "Hair"}, {5: "Hair 1"}
+        inner.merge(outer)
+        self.assertEqual(inner.names, {5: "Hair 1"})  # the outer level (scene) wins
+
 
 class ExpressionTests(unittest.TestCase):
     MENU = [
@@ -1848,19 +1918,26 @@ class ExpressionTests(unittest.TestCase):
         self.assertTrue(any("Nothing (no effect)" in l for l in log))
 
     def test_colour_runs_in_the_shader(self):
+        import expressions
         from blender_export import expression_needs, runtime_color_slot
         from vrm_patch import add_color_defaults
         expr = {"controls": [{"effects": [{"colors": {"Hair": {"H": {"hue": 0.0, "tint": [1, 1, 1], "adjust": [1, -1, -0.85]}}}},
                                           {"colors": {"Hair": {"H": {"hue": 0.5, "tint": [1, 1, 1], "adjust": [1, 0, 0]}}}}]}]}
         self.assertEqual(expression_needs({"expressions": expr})["colors"], {"Hair": {"H"}})
-        s = {"hue_shift": 0.3, "color": [1, 0.5, 0.5, 0.8], "color_adjust": {"saturation": -1.0}, "texture": "x.png"}
+        s = {"hue_shift": 0.3, "color": [1, 0.5, 0.5, 0.8], "color_adjust": {"saturation": -1.0}, "texture": "x.png",
+             "alpha_mod": -0.525}
         self.assertEqual(runtime_color_slot(s), {"hue_shift": 0.0, "color": [1.0, 1.0, 1.0, 0.8], "color_adjust": None,
-                                                 "texture": "x.png"})  # nothing baked
+                                                 "texture": "x.png", "alpha_mod": None})  # nothing baked
         js = {"materials": [{"name": "Hair_H"}, {"name": "Hair_H#t0_1"}, {"name": "Hair_Fur"}]}
         spec = {"meshes": {"Hair": {"slots": {"H": s, "Fur": {}}}}}
         self.assertEqual(add_color_defaults(js, spec, expr), 2)
         self.assertEqual(js["materials"][1]["extras"]["avatarSkinsColor"],
-                         {"hue": 0.3, "tint": [1.0, 0.5, 0.5], "adjust": [1.0, -1.0, 0.0]})
+                         {"hue": 0.3, "tint": [1.0, 0.5, 0.5], "adjust": [1.0, -1.0, 0.0], "alphaMod": -0.525})
+        # FERN "Lenses Dark": only the alpha mod changes (-0.525 → -0.02)
+        def lens(mod):
+            return {"meshes": {"Extras": {"slots": {"Lenses": {"hidden": False, "alpha_mod": mod}}}}}
+        effs, _ = expressions.effects([lens(-0.525), lens(-0.02)])
+        self.assertEqual(effs[1], {"colors": {"Extras": {"Lenses": {"alphaMod": -0.02}}}})
         self.assertNotIn("extras", js["materials"][2])
 
     def test_animated_colour_components(self):
@@ -1952,7 +2029,7 @@ class ExpressionTests(unittest.TestCase):
 
         st = viewer.toon_runtime(t)
         self.assertEqual((st["rgbmasks"]["3"], st["matcaps"]["2"], st["glitter"], st["post"]),
-                         ([0.5, 0.3, 0.2, 1.0], [[1.0, 1.0, 1.0, 1.0], [1.0, 0.0, 0.0, 0.0]], 0.0, [0.0, 0.25, 1.0]))
+                         ([0.5, 0.3, 0.2, 1.0], [[1.0, 1.0, 1.0, 1.0], [1.0, 0.0, 0.0, 0.0], 0.0, 1.0], 0.0, [0.0, 0.25, 1.0]))
 
         def state(lips, sclera, oily, grey, bright):
             slot = {"hidden": False, "rgbmasks": {"0": [1, 0, 0, lips]}, "matcaps": {"2": [[sclera] * 3 + [1], [1, 0, 0, 0]]},
@@ -1966,7 +2043,7 @@ class ExpressionTests(unittest.TestCase):
                                    "post": {"Body": {"Head": {"0": {"saturation": 0.0}}}}})
 
         hidden = viewer.toon_runtime({"matcap": [{"index": 3, "color": [1, 0, 0, 0.5], "intensity": 1, "replace": 0}]})
-        self.assertEqual(hidden["matcaps"]["3"], [[1.0, 0.0, 0.0, 0.5], [0.0, 0.0, 0.0, 0.0]])  # colour counts while off
+        self.assertEqual(hidden["matcaps"]["3"], [[1.0, 0.0, 0.0, 0.5], [0.0, 0.0, 0.0, 0.0], 0.0, 1.0])  # colour counts while off
         # a matcap switched on (FERN "Latex Suit": Replace 0 → 1) and one switched off (missing = mix 0)
         on = {"meshes": {"Body": {"slots": {"Body": {"hidden": False, "matcaps": {"3": [[1, 1, 1, 1], [1, 0, 0, 0]]}}}}}}
         off = {"meshes": {"Body": {"slots": {"Body": {"hidden": False, "matcaps": {}}}}}}
@@ -2011,6 +2088,60 @@ class ExpressionTests(unittest.TestCase):
         self.assertEqual(main_color(colors, "Underwear1", {}), (0.5, 0.5, 0.5, 1))
         self.assertEqual(main_color(colors, "Underwear1", {"_Color_Underwear.r": 1, "_Color_Underwear1.r": 1}), (0.5, 0.5, 0.5, 1))
         self.assertEqual(main_color({"_Color": (0, 1, 0, 1)}, None, {"_Color_X.r": 1}), (0, 1, 0, 1))
+
+    def test_material_swaps_become_variants(self):
+        import unity_assets
+        from avatar_spec import material_swaps, material_variants
+        from blender_export import variant_material_name, variant_slot
+        from vrm_patch import VARIANT_SEP, add_variant_extras, add_color_defaults, with_variants
+        # FERN "Lace Underwear": an object reference curve on m_Materials.Array.data[0]
+        clip = unity_assets.Clip.from_doc({"m_Name": "Swap", "m_PPtrCurves": [
+            {"curve": [{"time": 0, "value": {"fileID": 2100000, "guid": "lace", "type": 2}}],
+             "attribute": "m_Materials.Array.data[0]", "path": "Underwear"},
+            {"curve": [{"time": 0, "value": {"fileID": 0}}], "attribute": "m_Sprite", "path": "X"}]})
+        anim = clip.sample(None)
+        self.assertEqual(list(anim), [("Underwear", "m_Materials.Array.data[0]")])
+        self.assertEqual(unity_assets.material_guid(anim[("Underwear", "m_Materials.Array.data[0]")]), "lace")
+        idx = {"lace": "/p/Underwear.mat"}
+        self.assertEqual(material_swaps(anim, "Underwear", None, (), idx), {0: "/p/Underwear.mat"})
+        self.assertEqual(material_swaps(anim, "Body", None, (), idx), {})
+
+        # state and effects: the slot's material name switches
+        import expressions
+        def st(name):
+            return {"meshes": {"Underwear": {"slots": {"Underwear": {"hidden": False, "material": name}}}}}
+        effs, unsupported = expressions.effects([st("Underwear"), st("Underwear 1")])
+        self.assertEqual(unsupported, [])
+        self.assertEqual(effs[1], {"materials": {"Underwear": {"Underwear": "Underwear 1"}}})
+
+        # only materials other than the default become variants, with the slot values of the state that showed them
+        spec = {"meshes": {"Underwear": {"slots": {"Underwear": {"unity_material": "Underwear.mat", "color": [0.1, 0.1, 0.1, 1]}}}}}
+        lace = {"unity_material": "Underwear 1.mat", "color": [1, 1, 1, 1], "hue_shift": 0.2, "decals": [{"index": 0}]}
+        seen = {("Underwear", "Underwear", "Underwear 1"): lace}
+        expr = {"controls": [{"effects": effs + [{"colors": {"Underwear": {"Underwear": {"tint": [1, 1, 1]}}}}]}]}
+        v = material_variants(spec, expr, seen)
+        self.assertEqual(v, {"Underwear": {"Underwear": [{"name": "Underwear 1", "slot": lace}]}})
+        self.assertEqual(variant_material_name("Underwear", "Underwear", 0), "Underwear_Underwear" + VARIANT_SEP + "0")
+        self.assertEqual(variant_slot(lace, True, True), dict(lace, hue_shift=0.0, color=[1.0, 1.0, 1.0, 1], color_adjust=None,
+                                                              alpha_mod=None, decals=[]))
+        full = with_variants(dict(spec, variants=v))
+        self.assertEqual(sorted(full["meshes"]["Underwear"]["slots"]), ["Underwear", "Underwear@v0"])
+        js = {"materials": [{"name": "Underwear_Underwear"}, {"name": "Underwear_Underwear@v0.001"}]}
+        self.assertEqual(add_variant_extras(js, full), 1)
+        self.assertEqual(js["materials"][1]["extras"]["avatarSkinsVariant"],
+                         {"mesh": "Underwear", "slot": "Underwear", "name": "Underwear 1"})
+        self.assertEqual(add_color_defaults(js, full, expr), 2)  # the variant gets its own default colour
+
+        # FERN "Eye Shader": swaps to a procedural eye shader without texture, which would show white: left out
+        from avatar_spec import drop_unshowable_swaps
+        eye = {"meshes": {"Body": {"slots": {"Eye L": {"unity_material": "Eye L.mat", "texture": "/p/eye.png"}}}}}
+        ex = {"controls": [{"name": "Eye Shader", "effects": [{"materials": {"Body": {"Eye L": "Eye L"}}},
+                                                              {"materials": {"Body": {"Eye L": "EyeSL"}}}]},
+                           {"name": "Other", "effects": [{}, {"meshes": {"Body": False}}]}]}
+        seen2 = {("Body", "Eye L", "Eye L"): {"texture": "/p/eye.png"}, ("Body", "Eye L", "EyeSL"): {"texture": None}}
+        self.assertEqual(drop_unshowable_swaps(eye, ex, seen2), ["Eye Shader"])
+        self.assertEqual([c["name"] for c in ex["controls"]], ["Other"])
+        self.assertEqual(js["materials"][1]["extras"]["avatarSkinsColor"]["hue"], 0.2)
 
     def test_bone_scale_switches_hair_styles(self):
         import expressions
@@ -2075,6 +2206,7 @@ class ExpressionExportTests(unittest.TestCase):
         import vrm_patch as vp
         self.assertEqual(vp.canonical_material("Body_Skin.001#t0_1"), "Body_Skin#t0_1")
         self.assertEqual(vp.spec_lookup("Body_Skin.002#t1_0", {"Body_Skin": 7}), 7)
+        self.assertEqual(vp.spec_lookup("Body_Material.001#t0_1", {"Body_Material.001": 8, "Body_Material": 9}), 8)
         js = {"nodes": [{"name": "Body", "mesh": 0}, {"name": "Armature"}],
               "meshes": [{"primitives": [{"material": 0}, {"material": 1}]}],
               "materials": [{"name": "Body_Skin.001"}, {"name": "Body_Skin#t0_1"}]}
@@ -2082,6 +2214,14 @@ class ExpressionExportTests(unittest.TestCase):
         self.assertEqual([m["extras"]["avatarSkinsSlot"] for m in js["materials"]], ["Skin", "Skin#t0_1"])
         self.assertEqual(js["extras"]["avatarSkins"]["expressions"], {"controls": [{"name": "Outfit"}]})
         self.assertEqual(vp.add_expressions({}, {"controls": []}), 0)
+        # mizuki: the body slot is really called "Material.001" in the FBX; grayscale only reached the head before
+        ctl = {"name": "Gray Scale", "effects": [{"colors": {"Body": {"Head": {}, "Material.001": {"saturation": -0.25}}}}]}
+        js = {"nodes": [{"name": "Body", "mesh": 0}],
+              "meshes": [{"primitives": [{"material": 0}, {"material": 1}, {"material": 2}]}],
+              "materials": [{"name": "Body_Material.001"}, {"name": "Body_Material.001#t0_1"}, {"name": "Body_Head.002"}]}
+        vp.add_expressions(js, {"controls": [ctl]})
+        self.assertEqual([m["extras"]["avatarSkinsSlot"] for m in js["materials"]],
+                         ["Material.001", "Material.001#t0_1", "Head"])
 
     def test_menu_icons(self):
         import expressions
@@ -2140,6 +2280,564 @@ class SharedEffectTests(unittest.TestCase):
         self.assertEqual(shirt["effects"][0], {"slots": {"Sec": {"Shirt": False}}})  # shirt off: hoodie decides
         self.assertEqual(shirt["effects"][1]["slots"]["Main"], {"Hoodie": False})     # shirt on hides the hoodie
         self.assertEqual(hoodie["effects"], [{"slots": {"Main": {"Hoodie": False}}}, {}])
+
+
+class CheckAvatarsTest(unittest.TestCase):
+    """Task 028: data check of the in-game menu."""
+
+    @staticmethod
+    def model(controls, **extra):
+        mat = lambda name, slot, **ex: {"name": name, "extras": dict({"avatarSkinsSlot": slot}, **ex)}  # noqa: E731
+        return {"nodes": [{"name": "Hips"}, {"name": "Body", "mesh": 0}, {"name": "Coat", "mesh": 1}],
+                "meshes": [{"primitives": [{"material": 0, "targets": [{"POSITION": 0}, {"POSITION": 1}]},
+                                           {"material": 1, "targets": [{"POSITION": 0}, {"POSITION": 1}]}],
+                            "extras": {"targetNames": ["Slim", "Empty"]}},
+                           {"primitives": [{"material": 2}]}],
+                "accessors": [{"min": [0, 0, 0], "max": [0, 0.1, 0]}, {"min": [0, 0, 0], "max": [0, 0, 0]}],
+                "materials": [mat("Body_Skin", "Skin", avatarSkinsDecals={"decals": [{"index": 1}]}),
+                              mat("Body_Skin#t0_1", "Skin#t0_1"), mat("Coat_Cloth", "Cloth")],
+                "extras": {"avatarSkins": {"expressions": dict({"controls": controls}, **extra)}}}
+
+    @staticmethod
+    def toggle(name, off, on, default=0):
+        return {"name": name, "param": name, "kind": "toggle", "values": [0, 1], "options": ["off", "on"],
+                "default": default, "effects": [off, on]}
+
+    def levels(self, *controls, **extra):
+        import check_avatars as ca
+        return {(f["param"], f["level"]) for f in ca.check(self.model(list(controls), **extra))["findings"]}
+
+    def test_entries_without_effect_are_found(self):
+        t = self.toggle
+        self.assertEqual(self.levels(
+            t("ok", {"slots": {"Body": {"Skin#t0_1": False}}}, {"slots": {"Body": {"Skin#t0_1": True}}}),
+            t("decal", {"decals": {"Body": {"Skin": {"1": {"alpha": 0.0}}}}}, {"decals": {"Body": {"Skin": {"1": {"alpha": 1.0}}}}}),
+            t("bone", {"bones": {"Gone": 0.0}}, {"bones": {"Gone": 1.0}}),
+            t("tile", {"slots": {"Body": {"Skin#t2_2": False}}}, {"slots": {"Body": {"Skin#t2_2": True}}}),
+            t("flat", {"shapes": {"Body": {"Empty": 0}}}, {"shapes": {"Body": {"Empty": 100}}}),
+            t("same", {"shapes": {"Body": {}}}, {"shapes": {"Body": {}}}),
+            t("half", {"shapes": {"Body": {"Slim": 0, "Nope": 0}}}, {"shapes": {"Body": {"Slim": 100, "Nope": 100}}}),
+        ), {("bone", "fehler"), ("tile", "fehler"), ("flat", "fehler"), ("same", "fehler"), ("half", "teilweise")})
+
+    def test_entries_for_hidden_parts_are_a_hint(self):
+        coat = self.toggle("coat", {"meshes": {"Coat": False}}, {"meshes": {"Coat": True}})
+        hue = self.toggle("hue", {"colors": {"Coat": {"Cloth": {"hue": 0.0}}}}, {"colors": {"Coat": {"Cloth": {"hue": 0.5}}}})
+        self.assertEqual(self.levels(coat, hue), {("hue", "hinweis")})
+
+    def test_limit_and_broken_entries(self):
+        import check_avatars as ca
+        many = [self.toggle(f"p{i}", {"meshes": {"Coat": False}}, {"meshes": {"Coat": True}}) for i in range(3)]
+        r = ca.check(self.model(many), max_controls=2)
+        self.assertEqual((r["controls"], r["total"], len(r["findings"])), (2, 3, 1))
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src", "AvatarSkins", "Logic", "ExpressionData.cs"),
+                  encoding="utf-8") as f:
+            self.assertIn(f"MaxControls = {ca.MAX_CONTROLS};", f.read())  # same limit as the mod
+
+    def test_missing_against_the_vrchat_menu(self):
+        import check_avatars as ca
+        menu = [{"param": "coat", "kind": "toggle", "value": 1.0, "label": "Clothes / Coat"},
+                {"param": "hat", "kind": "toggle", "value": 1.0, "label": "Clothes / Hat"},
+                {"param": "spin", "kind": "button", "value": 1.0, "label": "Spin"}]
+        r = ca.compare_menu(menu, {}, self.model([self.toggle("coat", {}, {})]))
+        self.assertEqual(r["menu"], 3)
+        self.assertEqual([m[0] for m in r["missing"]], ["Clothes / Hat", "Spin (button)"])
+
+    def test_slot_names_ending_in_digits_with_a_tile(self):
+        import vrm_patch
+        used = vrm_patch.effect_slots([{"effects": [{"slots": {"Body": {"Material.016#t0_0": False}}}]}])["Body"]
+        self.assertEqual(vrm_patch.menu_slot("Body_Material.016#t0_0", "Body_", used), "Material.016#t0_0")
+        self.assertEqual(vrm_patch.menu_slot("Body_Skin.001#t0_0", "Body_", used), "Skin#t0_0")
+
+    def test_uv_tile_dissolve_hides_tiles(self):
+        from avatar_spec import suffix_of
+        from unity_assets import hidden_tiles
+        f = {"_EnableDissolve": 1, "_UVTileDissolveEnabled": 1, "_UVTileDissolveDiscardAtMax": 1, "_UVTileDissolveUV": 1,
+             "_UVTileDissolveAlpha_Row2_0": 1, "_UVTileDissolveAlpha_Row2_0_O2DBikini": 0, "_UVTileDissolveAlpha_Row0_1": 1,
+             "_UVTileDissolveAlpha_Row0_2": 0.8, "_UDIMDiscardUV": 2, "_UDIMDiscardRow3_3": 1}
+        self.assertEqual(suffix_of({"_UVTileDissolveAlpha_Row2_0_O2DBikini": 0, "_UVTileDissolveAlpha_Row2_0": 0}), "O2DBikini")
+        self.assertEqual(hidden_tiles(f, "O2DBikini", {}), (1, [(0, 1)]))             # own variant decides, 0.8 stays visible
+        both = dict(f, _EnableUDIMDiscardOptions=1)
+        self.assertEqual(hidden_tiles(both, None, {}), (2, [(3, 3)]))                  # two channels: the animated one
+        self.assertEqual(hidden_tiles(both, None, {"_UVTileDissolveAlpha_Row0_1": 1})[0], 1)
+        self.assertEqual(hidden_tiles(dict(both, _UDIMDiscardUV=1), None, {}), (1, [(0, 1), (2, 0), (3, 3)]))
+        for off in ("_EnableDissolve", "_UVTileDissolveEnabled", "_UVTileDissolveDiscardAtMax"):
+            self.assertEqual(hidden_tiles(dict(f, **{off: 0}), None, {}), (2, []))
+
+    def test_clip_inside_the_controller(self):
+        docs = {1: (91, {"m_AnimatorLayers": []}),
+                7: (74, {"m_Name": "on", "m_FloatCurves": [{"path": "Top", "attribute": "m_IsActive",
+                                                              "curve": {"m_Curve": [{"time": 0, "value": 1}]}}]})}
+        ctrl = Controller(docs, lambda g: None)
+        self.assertEqual(ctrl._motion_values({"fileID": 7}, {}, 1.0, None), {("Top", "m_IsActive"): 1.0})
+
+    def test_direct_blend_tree_adds_its_children(self):
+        from unity_assets import add_weighted
+        k, sc, swap = ("Main", "material._DecalBlendAlpha1"), ("Ear", "m_LocalScale.x"), ("Top", "m_Materials.Array.data[0]")
+        r = add_weighted([(1.0, {k: 1.0, sc: 1.0, swap: 3.0}), (1.0, {k: 0.0, sc: 1.0}), (0.3, {swap: 9.0})])
+        self.assertEqual(r, {k: 1.0, sc: 1.0, swap: 3.0})  # Gemini: the sibling with 0 does not win
+
+    def test_blend_trees_in_their_own_file(self):
+        clip = Clip("on", [Curve("Ring", "m_IsActive", [(0.0, 0.0), (1.0, 1.0)])])
+        child = lambda th, speed: {"m_Motion": {"fileID": 1, "guid": "clip"}, "m_Threshold": th, "m_TimeScale": speed}  # noqa: E731
+        asset = {5: (206, {"m_BlendType": 4, "m_Childs": [{"m_Motion": {"fileID": -6}, "m_DirectBlendParameter": "One"}]}),
+                 -6: (206, {"m_BlendType": 0, "m_BlendParameter": "Ring", "m_Childs": [child(0, -1), child(1, 1)]})}
+        ctrl = Controller({1: (91, {"m_AnimatorLayers": []})}, lambda g: clip if g == "clip" else None, lambda g: asset if g == "trees" else None)
+        for v in (0.0, 1.0):
+            self.assertEqual(ctrl._motion_values({"fileID": 5, "guid": "trees"}, {"One": 1.0, "Ring": v}, 1.0, None), {("Ring", "m_IsActive"): v})
+
+    def test_material_swaps_follow_the_slider(self):
+        a, b = ("Hair", "m_Materials.Array.data[0]"), 0.5
+        c = Clip("mats", [Curve(a[0], a[1], [(0.0, 3.0), (0.5, 4.0), (1.0, 27.0)], step=True)])
+        self.assertEqual([c.sample(t)[a] for t in (0.0, 0.4, 0.5, 0.9, None)], [3.0, 3.0, 4.0, 4.0, 27.0])
+        self.assertEqual((blend({a: 3.0}, {a: 27.0}, 0.4)[a], blend({a: 3.0}, {a: 27.0}, b)[a]), (3.0, 27.0))
+
+    def test_internal_parameters_keep_what_the_driver_set(self):
+        docs = {1: (91, {"m_AnimatorLayers": [{"m_StateMachine": {"fileID": 2}}]}),
+                2: (1107, {"m_DefaultState": {"fileID": 3}, "m_ChildStates": [{"m_State": {"fileID": 3}}]}),
+                3: (1102, {"m_Name": "Local", "m_StateMachineBehaviours": [{"fileID": 4}]}),
+                4: (114, {"parameters": [{"type": 0, "name": "HasLoaded", "value": 1}]})}
+        ctrl = Controller(docs, lambda g: None)
+        self.assertEqual(ctrl._settle({"HasLoaded": 0.0})[0]["HasLoaded"], 0.0)
+        self.assertEqual(ctrl._settle({"HasLoaded": 0.0}, keep={"HasLoaded"})[0]["HasLoaded"], 1.0)  # Ember
+
+    def test_suffix_with_hex_codes(self):
+        from avatar_spec import own_suffix
+        self.assertEqual(own_suffix("!LesiBody", ["_DecalBlendAlpha_21LesiBody"]), "21LesiBody")
+        self.assertEqual(own_suffix("Sweater, Boots", ["_UDIMDiscardRow0_2_Sweater2CBoots"]), "Sweater2CBoots")
+        self.assertEqual(own_suffix("_SKIN", ["_Matcap4Multiply__SKIN"]), "_SKIN")
+        self.assertEqual(own_suffix("M! Hair", ["_MainHueShift_MHair"]), "MHair")  # older Poiyomi
+        self.assertIsNone(own_suffix("Hair", ["_MainHueShift_Other"]))
+
+    def test_parts_that_are_off_in_the_scene(self):
+        from avatar_spec import drop_never_shown, mesh_active
+        st = {"parents": ["Set"], "off": ["Set", "Set/Skirt"], "disabled": False}
+        on = {("Set", "m_IsActive"): 1.0, ("Set/Skirt", "m_IsActive"): 1.0}
+        self.assertFalse(mesh_active({}, "Skirt", scene=st))
+        self.assertFalse(mesh_active({("Set/Skirt", "m_IsActive"): 1.0}, "Skirt", scene=st))   # the parent is still off
+        self.assertTrue(mesh_active(on, "Skirt", scene=st))
+        self.assertFalse(mesh_active({**on, ("Set", "m_IsActive"): 0.0}, "Skirt", scene=dict(st, off=[])))
+        self.assertFalse(mesh_active(on, "Skirt", scene=dict(st, disabled=True)))
+        skirt = self.toggle("skirt", {"meshes": {"Skirt": False}}, {"meshes": {"Skirt": True}})
+        hue = self.toggle("hue", {"colors": {"Toy": {"T": {"hue": 0.0}}}}, {"colors": {"Toy": {"T": {"hue": 0.5}}}})
+        spec = {"meshes": {"Body": {"active": True}, "Skirt": {"active": False}, "Toy": {"active": False}}}
+        expr = {"controls": [skirt, hue], "split": {"Toy": {}}}
+        self.assertEqual(drop_never_shown(spec, expr), ["Toy"])
+        self.assertEqual((sorted(spec["meshes"]), [c["param"] for c in expr["controls"]], expr["split"]), (["Body", "Skirt"], ["skirt"], {}))
+
+    def test_only_the_unshowable_slot_is_left_out(self):
+        from avatar_spec import drop_unshowable_swaps
+        spec = {"meshes": {"Hair": {"slots": {"H": {"texture": "h.png"}}}, "Ear": {"slots": {"E": {"texture": "e.png"}}}}}
+        seen = {("Hair", "H", "White"): {"texture": "w.png"}, ("Ear", "E", "Plain"): {"texture": None}}
+        hair = self.toggle("hair", {}, {"materials": {"Hair": {"H": "White"}, "Ear": {"E": "Plain"}}, "colors": {"Ear": {"E": {"hue": 0.5}}}})
+        ear = self.toggle("ear", {}, {"materials": {"Ear": {"E": "Plain"}}})
+        expr = {"controls": [hair, ear]}
+        self.assertEqual(drop_unshowable_swaps(spec, expr, seen), ["ear"])
+        self.assertEqual(expr["controls"][0]["effects"][1], {"materials": {"Hair": {"H": "White"}}})
+
+    def test_unity_ids_tell_the_mesh(self):
+        from project_config import Overrides, assign_targets, mesh_file_id, mesh_ids, renderer_file_id, xxh64
+        import tempfile
+        self.assertEqual((xxh64(b""), xxh64(b"a")), (0xEF46DB3751D8E999, 0xD24EC4F1A98C6E5B))
+        self.assertEqual(mesh_file_id("Body"), 2959467708922500008)
+        self.assertEqual(mesh_file_id("\u700f\u6d77"), -8863242136047248085)  # Sigrid's bangs
+        self.assertEqual((renderer_file_id("Body"), renderer_file_id("Hair")), (1630794972795428178, -7823293702887809713))
+        with tempfile.TemporaryDirectory() as d:
+            fbx = os.path.join(d, "a.fbx")
+            with open(fbx + ".meta", "w", encoding="utf-8") as f:
+                f.write("ModelImporter:\n  fileIDToRecycleName:\n    4300002: Top\n    4300004: Gone\n")
+            ids = mesh_ids(fbx, ["Top", "Body"])
+        self.assertEqual((ids[4300002], ids[mesh_file_id("Body")], 4300004 in ids), ("Top", "Body", False))
+        ov = Overrides()
+        ov.materials = {1: {0: "g"}, 2: {0: "g"}}
+        slots = {"Short": ["a"], "Bangs": ["b"]}
+        self.assertEqual(assign_targets(ov, slots, {}, lambda g: "a", {1: "Short", 2: "x"}, {1: "Bangs", 2: "Short"}), {"Bangs": 1, "Short": 2})
+
+    def test_16_bit_images_become_8_bit(self):
+        import random
+        import struct
+        import zlib
+        from vrm_patch import png_rows, png_to_8bit, shrink_images
+        rnd, w, h, bpp = random.Random(1), 5, 10, 8
+        rows = [bytes(rnd.randrange(256) for _ in range(w * bpp)) for _ in range(h)]
+        raw, prev = b"", bytes(w * bpp)
+        for y, row in enumerate(rows):  # every row filter once
+            kind = y % 5
+            out = bytearray()
+            for i, x in enumerate(row):
+                a, b, c = row[i - bpp] if i >= bpp else 0, prev[i], prev[i - bpp] if i >= bpp else 0
+                p = a + b - c
+                paeth = min((abs(p - a), 0, a), (abs(p - b), 1, b), (abs(p - c), 2, c))[2]
+                out.append((x - (0, a, b, (a + b) // 2, paeth)[kind]) & 255)
+            raw, prev = raw + bytes([kind]) + bytes(out), row
+        chunk = lambda k, d: struct.pack(">I", len(d)) + k + d + struct.pack(">I", zlib.crc32(k + d))  # noqa: E731
+        png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 16, 6, 0, 0, 0)) + \
+            chunk(b"gAMA", struct.pack(">I", 45455)) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
+        small = png_to_8bit(png)
+        self.assertEqual((small[24], small[25]), (8, 6))
+        self.assertIn(b"gAMA", small)
+        at = small.index(b"IDAT")
+        data = zlib.decompress(small[at + 4:at + 4 + struct.unpack(">I", small[at - 4:at])[0]])
+        want = [bytes(round(struct.unpack(">H", r[i:i + 2])[0] / 257) for i in range(0, len(r), 2)) for r in rows]
+        self.assertEqual([bytes(r) for r in png_rows(data, w * 4, 4, h)], want)
+        self.assertEqual(png_to_8bit(small), small)
+        js = {"images": [{"bufferView": 1}], "buffers": [{"byteLength": 0}],
+              "bufferViews": [{"byteLength": 3}, {"byteOffset": 4, "byteLength": len(png)}, {"byteOffset": 4 + len(png), "byteLength": 2}]}
+        out, saved = shrink_images(js, b"abc\0" + png + b"xy")
+        cut = [out[v["byteOffset"]:v["byteOffset"] + v["byteLength"]] for v in js["bufferViews"]]
+        self.assertEqual(cut, [b"abc", small, b"xy"])
+        self.assertTrue(all(v["byteOffset"] % 4 == 0 for v in js["bufferViews"]) and saved > 0)
+
+    def test_budget_keeps_the_visible_parts(self):
+        be = ToolsHelper.blender_export()
+        self.assertEqual(be.split_budget({"A": 100, "B": 50}, {"B"}, 200), (200, 200))       # enough for all
+        self.assertEqual(be.split_budget({"A": 180, "B": 10}, {"B"}, 185), (175, 10))
+        on, off = be.split_budget({"A": 300, "B": 300}, {"B"}, 300)
+        self.assertEqual((on, off), (210, 90))
+
+    def test_driver_of_a_state_breaks_the_circle(self):
+        """Ember: Dress -> Jacket -> Dress …; entering "Jacket" switches the dress off."""
+        def tr(fid, to, *conds):
+            return (1101, {"m_DstState": {"fileID": to}, "m_IsExit": 0, "m_Conditions": [
+                {"m_ConditionMode": m, "m_ConditionEvent": e, "m_EventTreshold": 0} for m, e in conds]})
+
+        def state(name, trs, clip, off=None):
+            return (1102, {"m_Name": name, "m_Speed": 1, "m_Motion": {"fileID": 7400000, "guid": clip},
+                           "m_Transitions": [{"fileID": t} for t in trs],
+                           "m_StateMachineBehaviours": [{"fileID": off}] if off else []})
+        docs = {
+            1: (91, {"m_AnimatorParameters": [], "m_AnimatorLayers": [
+                {"m_Name": "Alt", "m_DefaultWeight": 1, "m_StateMachine": {"fileID": 2}}]}),
+            2: (1107, {"m_DefaultState": {"fileID": 10}, "m_AnyStateTransitions": [], "m_EntryTransitions": []}),
+            10: state("None", [20, 21], "none"), 11: state("Dress", [22], "dress", 31), 12: state("Jacket", [23], "jacket", 30),
+            20: tr(20, 12, (1, "Jacket")), 21: tr(21, 11, (1, "Dress")),
+            22: tr(22, 12, (1, "Jacket")), 23: tr(23, 11, (1, "Dress")),
+            30: (114, {"parameters": [{"type": 0, "name": "Dress", "value": 0}]}),
+            31: (114, {"parameters": [{"type": 0, "name": "Jacket", "value": 0}]}),
+        }
+        clips = {n: types.SimpleNamespace(sample=lambda t, n=n: {("Tops/" + n, "m_IsActive"): 1.0}) for n in ("none", "dress", "jacket")}
+        c = Controller(docs, clips.get)
+        self.assertEqual(list(c.evaluate({"Dress": 1.0, "Jacket": 0.0})), [("Tops/dress", "m_IsActive")])
+        self.assertEqual(list(c.evaluate({"Dress": 1.0, "Jacket": 1.0}, changed=["Jacket"])), [("Tops/jacket", "m_IsActive")])
+
+    def test_locked_materials_ignore_unmarked_animations(self):
+        from avatar_spec import effective_anim
+        anim = {"_DecalBlendAlpha": 0.0, "_DecalHueShift": 0.4, "_Cutoff_Shirt": 1.0, "_Color.r": 0.2}
+        tags = {"OriginalShader": ".poiyomi/Poiyomi Toon", "OptimizedShaderFolder": "Eyes", "_DecalHueShiftAnimated": "1", "_CutoffAnimated": "2"}
+        mat = lambda t: types.SimpleNamespace(tags=t)  # noqa: E731
+        self.assertEqual(effective_anim(mat(tags), anim), {"_DecalHueShift": 0.4, "_Cutoff_Shirt": 1.0})
+        self.assertEqual(effective_anim(mat({}), anim), anim)                                     # not locked
+        self.assertEqual(effective_anim(mat({**tags, "_DecalHueShiftAnimated": "", "_CutoffAnimated": "0"}), anim), anim)  # no marks known
+
+    def test_rim_colour_texture_dims_the_rim(self):
+        """Zephyr: a white rim light with a black colour texture shows nothing."""
+        from toon_params import MASK_PREFIX, Props, mask_pixels, rims
+        floats = {"_EnableRimLighting": 1, "_RimWidth": 1}
+        get = {"b": "/tex/black.png", "m": "/tex/mask.png"}.get
+        self.assertIsNone(rims(Props(floats, {}, {}, None, get))[0]["mask"])
+        m = rims(Props(floats, {}, {"_RimTex": "b", "_RimMask": "m"}, None, get))[0]["mask"]
+        spec = json.loads(m[len(MASK_PREFIX):])
+        self.assertEqual((spec["tex"], spec["bright"]), ("/tex/mask.png", "/tex/black.png"))
+        self.assertEqual(list(mask_pixels(spec, bytes([255, 128, 255]), None, 3, bytes([0, 255, 255]))), [0, 128, 255])
+
+    def test_locked_shader_without_outlines(self):
+        """Roxi: the metal was locked with outlines off; the animator switches them on for the whole mesh."""
+        from avatar_spec import slot_entry
+        def outline(own, path="/x/OptimizedShaders/ab/Poiyomi Toon.shader"):
+            from unity_assets import Material
+            mat = Material("Silver", {"_EnableOutlines": own, "_LineWidth": 1.0}, {}, {"_MainTex": "t"})
+            mat.tags = {"OriginalShader": ".poiyomi/Poiyomi Toon", "_EnableOutlinesAnimated": "1"}
+            mat.shader = "s"
+            return slot_entry("/x/Silver.mat", mat, {"_EnableOutlines": 1.0}, {"s": path, "t": "/x/t.png"})["toon"].get("outline")
+        self.assertIsNone(outline(0.0))
+        self.assertEqual(outline(1.0)["width"], 1.0)
+        self.assertEqual(outline(0.0, "/x/Poiyomi.shader")["width"], 1.0)   # not locked
+
+    def test_face_is_kept_out_of_the_reduction(self):
+        import blender_export as be
+        polys = [((0, 1, 2), 0), ((1, 2, 3), 0), ((0, 1, 2), 1), ((2, 3, 4), 0)]
+        head = [True, True, True, True, False]
+        self.assertEqual(be.face_polygons(polys, ["Head", "Hair Front"], head, 0.6, "Body"), [0, 1])
+        self.assertEqual(be.face_polygons(polys, ["Head", "Hair Front"], head, 0.0, "Hair"), [])       # a mesh of its own: hair
+        self.assertEqual(be.face_polygons(polys, ["Head", "Hair Front"], head, 0.0, "Face"), [0, 1])
+        self.assertEqual(be.face_polygons(polys[:1] * (be.FACE_MAX + 1), ["Head"], head, 0.6, "Body"), [])
+
+    def test_stand_ins_for_custom_shaders(self):
+        from custom_shaders import eye_texture, shader_kind
+        self.assertEqual(shader_kind('Shader"!Neon/Eye Shaders/Heart Eye"\n{'), "eye")
+        self.assertEqual(shader_kind('Shader "Shader Forge/Crystal Shader" { SubShader { GrabPass{ } } }'), "glass")
+        self.assertIsNone(shader_kind('Shader "Hidden/Locked/.poiyomi/Poiyomi Toon/Eye" { GrabPass{ } }'))
+        self.assertIsNone(shader_kind('Shader "Custom/Grey" { Tags { "Queue"="Geometry" } }'))
+        try:
+            from PIL import Image
+        except ImportError:
+            return
+        mat = types.SimpleNamespace(colors={"_MainColor": (2.0, 1.0, 1.0, 1.0)}, floats={"_PupilSize": 0.34, "_PedalVisibility": 0.4})
+        with tempfile.TemporaryDirectory() as d:
+            path = eye_texture(mat, d)
+            self.assertEqual(eye_texture(mat, d), path)
+            with Image.open(path) as im:
+                self.assertEqual(im.size, (256, 256))
+                self.assertLess(max(im.getpixel((128, 128))), 20)   # pupil
+                self.assertLess(max(im.getpixel((2, 2))), 20)       # rim
+                r, g, _ = im.getpixel((128, 190))
+                self.assertGreater(r, g)                            # tinted iris
+
+    def test_blending_with_depth(self):
+        from toon_params import Props, alpha
+        from vrm_patch import set_alpha_modes
+        a = alpha(Props({"_Mode": 9, "_Cutoff": 0.01, "_ZWrite": 1}, {}, {}, None, lambda g: None), {})
+        self.assertTrue(a["zwrite"])
+        self.assertNotIn("zwrite", alpha(Props({"_Mode": 2, "_ZWrite": 0}, {}, {}, None, lambda g: None), {}))
+        js = {"materials": [{"name": "Body_Eyes#t1_3"}]}
+        set_alpha_modes(js, {"meshes": {"Body": {"slots": {"Eyes": a}}}})
+        self.assertEqual(js["materials"][0]["extras"], {"avatarSkinsZWrite": 0.02})
+
+    def test_big_files_are_made_to_fit(self):
+        """Mizuki: 237 textures, 74 MB. The mod does not share files above 60 MB."""
+        try:
+            from PIL import Image
+        except ImportError:
+            self.skipTest("Pillow missing")
+        import io
+        import random
+        from vrm_patch import fit_size
+        rnd = random.Random(1)
+
+        def png(side):
+            buf = io.BytesIO()
+            Image.frombytes("RGB", (side, side), rnd.randbytes(side * side * 3)).save(buf, "PNG")
+            return buf.getvalue()
+
+        colour, mask, icon = png(1024), png(1024), png(128)
+        js = {"buffers": [{}], "bufferViews": [], "images": [],
+              "textures": [{"source": 0}], "materials": [{"pbrMetallicRoughness": {"baseColorTexture": {"index": 0}}}]}
+        binary = b""
+        for d in (colour, mask, mask, icon):  # the mask twice: stored once
+            js["bufferViews"].append({"byteOffset": len(binary), "byteLength": len(d)})
+            js["images"].append({"bufferView": len(js["bufferViews"]) - 1, "mimeType": "image/png"})
+            binary += d + bytes(-len(d) % 4)
+        view = lambda b, i: b[js["bufferViews"][js["images"][i]["bufferView"]]["byteOffset"]:][:js["bufferViews"][js["images"][i]["bufferView"]]["byteLength"]]  # noqa: E731
+        self.assertEqual(fit_size(js, binary, len(binary)), (binary, 0))
+        out, n = fit_size(js, binary, 6_500_000)
+        self.assertEqual((n, view(out, 1), view(out, 2)), (0, mask, mask))    # sharing the double one is enough
+        self.assertLess(len(out), 6_500_000)
+        out, n = fit_size(js, out, 5_000_000)
+        self.assertEqual((n, view(out, 0), view(out, 3)), (1, colour, icon))  # the mask gives way before the colours
+        self.assertEqual(Image.open(io.BytesIO(view(out, 2))).size, (512, 512))
+
+    def test_global_masks(self):
+        """Sable: the matcap and emission of the tattoos are limited by a Poiyomi global mask only."""
+        from toon_params import MASK_PREFIX, Props, emissions, mask_pixels, matcaps
+        tex = {"_GlobalMaskTexture0": "g0", "_GlobalMaskTexture1": "g1", "_MatcapMask": "m"}
+        f = {"_MatcapEnable": 1, "_Matcap2Enable": 1, "_Matcap3Enable": 1, "_Matcap4Enable": 1, "_EnableEmission1": 1,
+             "_Matcap2MaskGlobalMask": 1, "_Matcap2MaskGlobalMask_Body": 2, "_Matcap3MaskInvert": 1, "_Matcap4MaskGlobalMask": 9,
+             "_EmissionMask1GlobalMask": 8, "_EmissionMask1GlobalMaskBlendType": 0}
+        p = Props(f, {}, tex, "Body", lambda g: f"/{g}.png" if g else None)
+        m = [x["mask"] for x in matcaps(p)]
+        spec = lambda x: json.loads(x[len(MASK_PREFIX):])  # noqa: E731
+        self.assertEqual(m[0], "/m.png")                        # a plain mask stays a path
+        self.assertEqual(spec(m[1])["global"], {"tex": "/g0.png", "channel": 1, "blend": 2})
+        self.assertTrue(spec(m[2])["invert"])
+        self.assertIsNone(m[3])                                 # global texture 3 is empty (white)
+        self.assertEqual(spec(emissions(p)[0]["mask"])["global"], {"tex": "/g1.png", "channel": 3, "blend": 0})
+        px = lambda blend, **kw: list(mask_pixels({"global": {"blend": blend}, **kw}, bytes([0, 128, 255]), bytes([255, 128, 0]), 3))  # noqa: E731
+        self.assertEqual(px(2), [0, 64, 0])
+        self.assertEqual(px(2, invert=True), [255, 64, 0])
+        self.assertEqual([px(0), px(5), px(4), px(1)], [[255, 128, 0], [255, 128, 255], [0, 128, 0], [0, 0, 255]])
+        try:
+            from PIL import Image
+        except ImportError:
+            return
+        import io
+        from vrm_patch import encode_image
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "g.png")
+            Image.new("RGBA", (8, 4), (10, 200, 30, 255)).save(path)
+            data, mime = encode_image(MASK_PREFIX + json.dumps({"tex": None, "channel": 0, "invert": False,
+                                                                "global": {"tex": path, "channel": 1, "blend": 2}}), 4)
+            im = Image.open(io.BytesIO(data))
+            self.assertEqual((mime, im.size, im.getpixel((0, 0))), ("image/png", (4, 2), (200, 200, 200)))
+
+    def test_bodies_keep_their_unmoved_part(self):
+        """Mika: the second pass took everything from the arms, which no shape key moves."""
+        be = ToolsHelper.blender_export()
+        counts = {"Body": 145058, "Sleeve": 38440, **{f"Part{i}": 8000 for i in range(14)}}
+        moving = {"Body": 85000}
+        self.assertEqual(be.body_floors(counts, moving, 280000), {"Body": 115029})          # half of the 60058 unmoved
+        self.assertEqual(be.body_floors(counts, moving, 140000), {"Body": 106020})          # 115029 does not fit: 35 %
+        self.assertEqual(be.body_floors({"Coat": 50000}, {}, 10), {})                       # no shape keys: as before
+        # Mizuki: a hat moves all of the hair; it gives way only when the rest would be left with next to nothing
+        hair, hat = {"Hair": 64000, "Body": 57000, "Coat": 160000}, {"Hair": 64000, "Body": 20000}
+        self.assertEqual(be.body_floors(hair, hat, 280000)["Hair"], 64000)
+        self.assertEqual(be.body_floors(hair, hat, 130000), {"Hair": 32000, "Body": 32950})
+        # many hidden clothes: they get their least if the visible parts leave room
+        many = {f"Boots{i}": 20000 for i in range(25)}
+        # both groups need more than there is: the visible body goes down to its least before the sum runs away
+        need = 110000 // be.SMALL_MESH
+        crowd = {f"C{i}": be.SMALL_MESH for i in range(2 * need)}
+        moving = {"Body": 150000, **{f"C{i}": be.SMALL_MESH for i in range(need)}}
+        on, off = be.split_budget({"Body": 200000, **{k: v for k, v in crowd.items() if k in moving}}, set(crowd), 280000, moving)
+        self.assertGreater(off, int(280000 * be.HIDDEN_SHARE))
+        self.assertLess(on + need * be.SMALL_MESH, 280000 * 1.05)
+        on, off = be.split_budget({"Body": 200000, **many}, set(many), 280000)
+        self.assertGreaterEqual(off, 100000)
+        self.assertEqual(on + off, 280000)
+        hidden = {f"Boots{i}": 20000 for i in range(8)}
+        on, off = be.split_budget({**counts, **hidden}, set(hidden), 280000, moving)
+        self.assertGreaterEqual(on, be.least(counts, {"Body": 115029}))                     # the body fits
+        self.assertGreaterEqual(off, be.least(hidden, {}))                                  # and the boots keep a fifth
+        self.assertEqual(on + off, 280000)
+        left = {"Body": 121000, "Sleeve": 20000}                                            # second pass
+        ratio = be.triangle_budget(left, 137000, fixed={"Body": 115029}).get("Body", 1.0)
+        self.assertGreaterEqual(left["Body"] * ratio, 115028)
+
+    def test_cutout_without_threshold_shows_everything(self):
+        from toon_params import Props, alpha
+        mat = lambda **f: alpha(Props({"_Mode": 1, **f}, {}, {}, None, lambda g: None), {})  # noqa: E731
+        self.assertEqual(mat(_Cutoff=0)["alpha_mode"], "OPAQUE")
+        for a2c in ({"_AlphaToCoverage": 1}, {"_AlphaToMask": 1}):  # Poiyomi 8 / 7
+            self.assertEqual(mat(_Cutoff=0, **a2c), {"alpha_mode": "MASK", "alpha_cutoff": 0.5})
+        self.assertEqual(mat(_Cutoff=0.5)["alpha_mode"], "MASK")
+
+    def test_global_theme_colours(self):
+        from toon_params import Props, saturate
+        p = Props({"_EmissionColorThemeIndex": 2, "_GlobalThemeHue1": 0, "_GlobalThemeHue1_Hair": 0.5, "_GlobalThemeSaturation1": 0,
+                   "_DecalColorThemeIndex": 5}, {"_EmissionColor": (1, 1, 1, 0.5), "_GlobalThemeColor1": (2, 0, 0, 1), "_DecalColor": (0, 1, 0, 1)},
+                  {}, "Hair", None)
+        self.assertEqual(p.c("_EmissionColor"), [0.0, 2.0, 2.0, 0.5])     # hue shifted, HDR and own alpha kept
+        self.assertEqual(p.c("_DecalColor"), [0, 1, 0, 1])                  # AudioLink theme: own colour
+        self.assertEqual(saturate([1.0, 0.0, 0.0, 1.0], -1.0), [0.3, 0.3, 0.3, 1.0])
+
+    def test_missing_uv_channel_uses_the_last(self):
+        be = ToolsHelper.blender_export()
+        self.assertEqual([be.uv_channel(1, 3), be.uv_channel(2, 2), be.uv_channel(3, 2)], [1, 1, 1])
+        self.assertIsNone(be.uv_channel(1, 1))  # only the texture's own layer: no tiles
+
+    def test_shared_defaults_are_kept_as_base(self):
+        import expressions
+        a = self.toggle("a", {"shapes": {"Body": {"Slim": 100}}, "bones": {"Ear": 1.0}}, {"shapes": {"Body": {"Slim": 0}}, "bones": {"Ear": 0.0}})
+        b = self.toggle("b", {"shapes": {"Body": {"Slim": 100}}}, {"shapes": {"Body": {"Slim": 50}}})
+        base = expressions.drop_shared_defaults([a, b])
+        self.assertEqual(base, {"shapes": {"Body": {"Slim": 100}}})
+        self.assertEqual(a["effects"][0], {"bones": {"Ear": 1.0}})
+
+    def test_picture_overview(self):
+        import tempfile
+        import check_report as cr
+        shot = lambda name, flag: {"param": name, "name": name, "path": "Clothes", "value": 1, "option": "on", "with": "",  # noqa: E731
+                                   "before": "base.jpg", "image": f"{name}.jpg", "flag": flag}
+        with tempfile.TemporaryDirectory() as d:
+            for av, text in (("test_A & B", json.dumps({"controls": 2, "shots": [shot("Coat", None), shot("Hat<", "same")]})), ("test_Bad", "{")):
+                os.makedirs(os.path.join(d, av))
+                with open(os.path.join(d, av, "result.json"), "w", encoding="utf-8") as f:
+                    f.write(text)
+            out, data = os.path.join(d, "o.html"), os.path.join(d, "daten.json")
+            with open(data, "w", encoding="utf-8") as f:
+                json.dump({"test_C": {"findings": []}}, f)
+            cr.main(["", d, "-d", data, "-o", out])
+            with open(out, encoding="utf-8") as f:
+                page = f.read()
+        self.assertLess(page.index("test_Bad"), page.index("test_A &amp; B"))  # broken ones first
+        self.assertLess(page.index("Hat&lt;: on"), page.index("Coat: on"))     # flagged before the rest
+        self.assertIn("test_A%20%26%20B/Coat.jpg", page)
+        self.assertIn("Noch nicht im Spiel geprüft: test_C", page)
+
+
+class ToolsHelper:
+    @staticmethod
+    def blender_export():
+        import types
+        for mod in ("bpy", "bmesh"):
+            sys.modules.setdefault(mod, types.ModuleType(mod))
+        import blender_export
+        return blender_export
+
+
+class ConverterCheckTests(unittest.TestCase):
+    """Findings of task 032."""
+
+    def test_strips_keep_more_triangles(self):
+        be = ToolsHelper.blender_export()
+        self.assertTrue(be.is_strips(66237, 113923, 140322))    # Kuroshi's hair: cards
+        self.assertFalse(be.is_strips(7257, 54458, 101631))     # Marsh's hair: closed strands
+        counts = {"Hair": 140322, "Outfit 1": 142098, "zAccs": 108150, "Outfit 2": 101661, "Body": 67042}
+        moving = {"Outfit 1": 14768, "zAccs": 16434, "Outfit 2": 31739, "Body": 18506}
+        strips = {"Hair": 56128, "Body": 0}
+        floors = be.body_floors(counts, moving, 280000, strips)
+        self.assertEqual(floors["Hair"], 56128)
+        self.assertLessEqual(be.least(counts, floors), 280000)
+        self.assertLess(floors["Outfit 1"], be.body_floors(counts, moving, 280000)["Outfit 1"])
+        self.assertEqual(be.body_floors(counts, moving, 170000, strips), be.body_floors(counts, moving, 170000))  # does not fit
+        self.assertEqual(be.body_floors(counts, moving, 280000, {"Body": 0}), be.body_floors(counts, moving, 280000))
+
+    def test_room_for_strips(self):
+        be = ToolsHelper.blender_export()
+        counts = {"Hair": 140322, "Outfit 1": 142098, "zAccs": 108150, "Outfit 2": 101661, "Body": 67042}
+        fine = {"Outfit 1": 62500, "zAccs": 50800, "Outfit 2": 58000, "Body": 36700}
+        seen = {"Outfit 1": 57400, "zAccs": 43900, "Outfit 2": 48700, "Body": 31900}
+        goal, mv, coarse = be.make_room(counts, set(), 280000, lambda c: seen if c else fine, {"Hair": 56128})
+        self.assertEqual((goal, mv, coarse), (294000, seen, True))
+        self.assertGreaterEqual(be.body_floors(counts, mv, goal, {"Hair": 56128})["Hair"], 42000)
+        self.assertEqual(be.make_room(counts, set(), 280000, lambda c: fine, {"Body": 0}), (280000, fine, False))
+        self.assertEqual(be.make_room(counts, {"Hair"}, 280000, lambda c: fine, {"Hair": 56128})[2], False)
+
+    def test_deleted_parts_of_a_variant(self):
+        import project_config as pc
+        self.assertEqual(pc.object_file_id("Body_SFW"), 445979976004858733)
+        self.assertEqual(pc.object_file_id("Body"), 635547659545568360)
+        pr = pc.Project.__new__(pc.Project)
+        pr.idx = {}
+        ref = lambda i: {"fileID": i, "guid": "f" * 32, "type": 3}  # noqa: E731
+        inst = {"m_SourcePrefab": ref(100100000), "m_Modification": {"m_Modifications": [],
+                "m_RemovedGameObjects": [ref(445979976004858733), {"fileID": 5, "guid": "a" * 32}], "m_RemovedComponents": []}}
+        self.assertEqual(pr.instance_overrides(inst, "f" * 32).removed, {445979976004858733})
+
+    def test_suffix_from_the_material_tag(self):
+        from avatar_spec import tagged_suffix
+        from unity_assets import Material
+        mat = Material("Body Tex", {"_Matcap3Intensity_BodyNoTatts": 0.0, "_Matcap3Intensity_BodyTex": 1.0}, {}, {})
+        self.assertIsNone(tagged_suffix(mat))
+        mat.tags = {"thry_rename_suffix": "BodyNoTatts"}
+        self.assertEqual(tagged_suffix(mat), "BodyNoTatts")
+        mat.tags = {"thry_rename_suffix": "Other"}   # nothing is renamed that way
+        self.assertIsNone(tagged_suffix(mat))
+
+    def test_theme_index_with_suffix(self):
+        from toon_params import Props
+        p = Props({"_DecalColor3ThemeIndex": 0, "_DecalColor3ThemeIndex__SKIN": 1},
+                  {"_GlobalThemeColor0": (1, 0, 0, 1), "_DecalColor3": (1, 1, 1, 1)}, {}, "_SKIN", None)
+        self.assertEqual(p.c("_DecalColor3")[:3], [1, 0, 0])
+
+    def test_emission_tiling_blinking_and_light(self):
+        import json
+        from toon_params import MASK_PREFIX, Props, emission_level, emissions
+        one = {"_EmissionColor": (1, 1, 1, 1)}
+        plain = emissions(Props({"_EnableEmission": 1, "_EmissionStrength": 1}, one, {}, None, lambda g: g))[0]
+        self.assertFalse({"mapSt", "maskSt", "blink", "lightBased"} & set(plain))
+        f = {"_EnableEmission": 1, "_EmissionStrength": 0.5, "_EmissionBlinkingEnabled": 1, "_EmissiveBlink_Min": 1, "_EmissiveBlink_Max": 3,
+             "_EmissiveBlink_Velocity": 2}
+        st = {"_EmissionMap": (5, 5, 0, 0), "_EmissionMask": (10, 10, -0.3, 0)}
+        e = emissions(Props(f, one, {"_EmissionMap": "m", "_EmissionMask": "k"}, None, lambda g: g), tex_st=st)[0]
+        self.assertEqual((e["mapSt"], e["maskSt"]), ([5, 5, 0, 0], [10, 10, -0.3, 0]))
+        self.assertEqual(e["strength"], emission_level([1, 1, 1], 1.5)[1])
+        self.assertAlmostEqual(e["blink"][0] * e["strength"], emission_level([1, 1, 1], 0.5)[1], places=3)
+        self.assertEqual(e["blink"][1:], [1.0, 2.0, 0.0])
+        # Jun's blush: glows in the dark only; dark emissions keep the ratio for the menu
+        e = emissions(Props({"_EnableEmission": 1, "_EmissionStrength": 0, "_EnableGITDEmission": 1}, one, {}, None, lambda g: g))[0]
+        self.assertEqual((e["strength"], e["lightBased"]), (0.0, [1.0, 0.0, 0.0, 1.0]))
+        # with a global mask the tiling is part of the calculated mask
+        f = {"_EnableEmission": 1, "_EmissionStrength": 1, "_EmissionMask0GlobalMask": 1, "_EmissionMask0GlobalMaskBlendType": 2}
+        e = emissions(Props(f, one, {"_EmissionMask": "k", "_GlobalMaskTexture0": "g"}, None, lambda g: g), tex_st=st)[0]
+        self.assertNotIn("maskSt", e)
+        self.assertEqual(json.loads(e["mask"][len(MASK_PREFIX):])["st"], [10, 10, -0.3, 0])
+
+    def test_tiled_mask(self):
+        from PIL import Image
+        from vrm_patch import tiled
+        im = Image.frombytes("L", (2, 2), bytes([10, 20, 30, 40]))  # top row first
+        self.assertEqual(tiled(im, (2, 2, 0, 0), (4, 4)).tobytes(), bytes([10, 20] * 2 + [30, 40] * 2) * 2)
+        self.assertEqual(tiled(im, (1, 1, 0.5, 0), (2, 2)).tobytes(), bytes([20, 10, 40, 30]))
+        self.assertEqual(tiled(im, (1, -1, 0, 0), (2, 2)).tobytes(), bytes([30, 40, 10, 20]))
 
 
 if __name__ == "__main__":

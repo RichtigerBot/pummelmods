@@ -14,7 +14,8 @@ namespace AvatarSkins
     public sealed class Plugin : BaseUnityPlugin
     {
         internal static ManualLogSource Log;
-        internal static ConfigEntry<bool> Enabled;
+        internal static ConfigEntry<bool> Enabled, AutoLoadout;
+        internal static ConfigEntry<string> VrchatDataCfg;
         internal static ConfigEntry<string> Folder;
         internal static ConfigEntry<string> Assignment;
         internal static ConfigEntry<string> OwnFile;
@@ -69,6 +70,8 @@ namespace AvatarSkins
             FitCfg = B("FitTo", "head", "Automatic size: head = head as high as on the game figure, hips = hips as high.");
             HideHatCfg = B("HideHat", true, "Hide the game figure's hat while an avatar is shown (the hat is moved onto the avatar's head unless hidden).");
             HideCapeCfg = B("HideCape", false, "Hide the game figure's cape while an avatar is shown.");
+            VrchatDataCfg = B("VRChatData", "", "Folder LocalAvatarData of VRChat for \"Import VRChat settings\". Empty = search the usual places (Windows, Proton).");
+            AutoLoadout = B("AutoLoadout", true, "On joining a lobby, put the game's first loadout (preset A) on your slot. If its colour is taken, your colour from joining stays.");
             HideExtrasCfg = B("HideExtras", true,
                 "Hide the game figure's body extra cosmetic (sits on a figure bone, mostly the hips, and would float next to the avatar).");
             PreciseBoundsCfg = B("PreciseBounds", false,
@@ -115,6 +118,7 @@ namespace AvatarSkins
 
             _harmony = new Harmony(MyPluginInfo.PLUGIN_GUID);
             _harmony.PatchAll(typeof(Patches));
+            _harmony.PatchAll(typeof(LobbyPresetPatch));
             Application.onBeforeRender += AvatarDriver.ApplyAll;
             Directory.CreateDirectory(AvatarDir);
             AvatarSync.BindConfig(Config);

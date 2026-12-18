@@ -143,7 +143,7 @@ namespace AvatarSkins
         {
             const string s = ConfigCompat.SyncSection;
             ConfigEntry<T> B<T>(string key, T def, string desc) => ConfigMigrator.Bind(cfg, s, key, def, desc);
-            MaxMB = B("MaxMB", 40, "Largest VRM file that is shared or downloaded (MB).");
+            MaxMB = B("MaxMB", 60, "Largest VRM file that is shared or downloaded (MB).");
             MaxTriangles = B("MaxTriangles", 300000, "Avatars of other players with more triangles are not shown.");
             SharedCfg = B("Shared", "",
                 "Checksums of your own avatars you confirmed you are allowed to share (approve key).");
@@ -729,7 +729,7 @@ namespace AvatarSkins
                     yield return put.SendWebRequest();
                     status = put.result == UnityWebRequest.Result.ConnectionError ? 0 : put.responseCode;
                     error = put.error;
-                    var o = server.UploadResult(sha, status, Time.unscaledTime, error);
+                    var o = server.UploadResult(sha, status, Time.unscaledTime, error, put.downloadHandler?.text);
                     if (o == ServerSource.Outcome.Done)
                         Log($"own avatar uploaded to the server: {Download.Rate(data.Length, Time.unscaledTime - started)}");
                     else
