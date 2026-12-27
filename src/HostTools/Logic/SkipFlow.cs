@@ -1,7 +1,9 @@
 namespace HostTools
 {
+    public enum SkipHint { NotHost, NotRunning, Cancelled }
+
     /// <summary>
-    /// Control flow without Unity: hotkey → choice → result. Hint texts are shown in the game (German).
+    /// Control flow without Unity: hotkey → choice → result.
     /// Returns which scoring should be run; the caller runs it.
     /// </summary>
     public sealed class SkipFlow
@@ -9,14 +11,16 @@ namespace HostTools
         public const float ChoiceTimeoutSeconds = 15f;
         public const float HintSeconds = 3f;
 
-        public const string HintNotHost = "Minigame Skip: Nur der Host kann ein Minigame beenden.";
-        public const string HintNotRunning = "Minigame Skip: Gerade läuft kein Minigame, das sich beenden lässt.";
-        public const string HintCancelled = "Minigame Skip: Abgebrochen.";
+        /// <summary>Text of a hint as shown in the game.</summary>
+        public static string Text(SkipHint hint, bool english) =>
+            hint == SkipHint.NotHost ? (english ? "Only the host can end a minigame." : "Nur der Host kann ein Minigame beenden.")
+            : hint == SkipHint.NotRunning ? (english ? "No minigame is running that could be ended." : "Gerade läuft kein Minigame, das sich beenden lässt.")
+            : english ? "Cancelled." : "Abgebrochen.";
 
         private float _openedAt;
 
         public bool IsChoosing { get; private set; }
-        public string Hint { get; private set; }
+        public SkipHint? Hint { get; private set; }
         public float HintUntil { get; private set; }
 
         /// <summary>Hotkey pressed. Opens the choice or closes it again.</summary>
@@ -25,17 +29,17 @@ namespace HostTools
             if (IsChoosing)
             {
                 Close();
-                ShowHint(HintCancelled, now);
+                ShowHint(SkipHint.Cancelled, now);
                 return;
             }
             if (!isHost)
             {
-                ShowHint(HintNotHost, now);
+                ShowHint(SkipHint.NotHost, now);
                 return;
             }
             if (!canSkip)
             {
-                ShowHint(HintNotRunning, now);
+                ShowHint(SkipHint.NotRunning, now);
                 return;
             }
             IsChoosing = true;
@@ -51,12 +55,12 @@ namespace HostTools
             Close();
             if (!isHost)
             {
-                ShowHint(HintNotHost, now);
+                ShowHint(SkipHint.NotHost, now);
                 return null;
             }
             if (!canSkip)
             {
-                ShowHint(HintNotRunning, now);
+                ShowHint(SkipHint.NotRunning, now);
                 return null;
             }
             return mode;
@@ -67,7 +71,7 @@ namespace HostTools
             if (!IsChoosing)
                 return;
             Close();
-            ShowHint(HintCancelled, now);
+            ShowHint(SkipHint.Cancelled, now);
         }
 
         /// <summary>Every frame: close the choice when the minigame is over or the time runs out.</summary>
@@ -81,9 +85,9 @@ namespace HostTools
 
         private void Close() => IsChoosing = false;
 
-        private void ShowHint(string text, float now)
+        private void ShowHint(SkipHint hint, float now)
         {
-            Hint = text;
+            Hint = hint;
             HintUntil = now + HintSeconds;
         }
     }

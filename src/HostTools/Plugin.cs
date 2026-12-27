@@ -23,6 +23,7 @@ namespace HostTools
             ChestDiagnostics.Bind(Config);
             LookAroundView.Bind(Config);
             MinigameEnd.Bind(Config);
+            ItemGiver.Bind(Config);
             _harmony = new Harmony(MyPluginInfo.PLUGIN_GUID);
             _harmony.PatchAll(typeof(Consolation));
             _harmony.PatchAll(typeof(SaveTools));
@@ -87,6 +88,7 @@ namespace HostTools
                     ["Run"] = (Action)SaveTools.Press,
                 },
             };
+            items.AddRange(ItemGiver.MenuItems(en));
             return items;
         }
 
@@ -97,6 +99,7 @@ namespace HostTools
                 SaveTools.Update();
                 LookAroundView.Update();
                 MinigameEnd.Update();
+                ItemGiver.Update();
             }
             catch (System.Exception e)
             {
@@ -122,6 +125,7 @@ namespace HostTools
             {
                 LookAroundView.LateUpdate();
                 TurnArrow.LateUpdate();
+                ItemWindow.LateTick();
             }
             catch (System.Exception e)
             {
@@ -132,6 +136,7 @@ namespace HostTools
         private void OnDestroy()
         {
             TurnArrow.Shutdown();
+            ItemWindow.Destroy();
             _harmony?.UnpatchSelf();
         }
     }
