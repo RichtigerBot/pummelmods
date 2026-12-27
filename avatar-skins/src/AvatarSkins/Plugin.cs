@@ -130,6 +130,9 @@ namespace AvatarSkins
             gameObject.AddComponent<PerfMonitor>();
             ExpressionRadial.BindConfig(Config);
             gameObject.AddComponent<ExpressionRadial>();
+            EmoteWheel.BindConfig(Config); // task 030
+            gameObject.AddComponent<EmotePlayer>();
+            gameObject.AddComponent<EmoteWheel>();
             PerfRecorder.BindConfig(Config);
             gameObject.AddComponent<PerfRecorder>();
             if (sync)
@@ -206,8 +209,12 @@ namespace AvatarSkins
             OwnFile.Value = next; // BepInEx saves the config right away
             string label = next.Length > 0 ? Path.GetFileNameWithoutExtension(next) : Loc.T("Default figure");
             Logger.LogInfo("own avatar: " + label);
-            _toast = Loc.F("Avatar: {0}", label);
-            _toastUntil = Time.realtimeSinceStartup + 2.5f;
+            string note = Loc.F("Avatar: {0}", label);
+            if (!Notice.Show(note))
+            {
+                _toast = note;
+                _toastUntil = Time.realtimeSinceStartup + 2.5f;
+            }
             if (Active)
                 Patches.RefreshAll();
         }
@@ -216,8 +223,10 @@ namespace AvatarSkins
         {
             if (_toast == null || Time.realtimeSinceStartup > _toastUntil)
                 return;
+            GUISkin old = GameSkin.Begin();
             var style = new GUIStyle(GUI.skin.box) { fontSize = 22, alignment = TextAnchor.MiddleCenter };
-            GUI.Box(new Rect(Screen.width / 2f - 200, 40, 400, 44), _toast, style);
+            GUI.Box(new Rect(Screen.width / 2f - 200, 40, 400, 48), _toast, style);
+            GUI.skin = old;
         }
 
         private void OnDestroy()

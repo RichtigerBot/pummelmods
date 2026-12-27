@@ -13,7 +13,7 @@ import sys
 
 import vrcfury
 from custom_shaders import GLASS_ALPHA, eye_texture, material_kind
-from toon_params import IDENTITY_ST, Props, alpha, decals, toon_params
+from toon_params import IDENTITY_ST, Props, alpha, decals, rgba_levels, toon_params
 from unity_assets import (Clip, Controller, GuidIndex, Material, expression_defaults, hidden_tiles, textures_by_name,
                           fully_dissolved, load_unity_yaml, prefab_renderer_overrides, read_guid)
 
@@ -72,9 +72,10 @@ def fully_clipped(floats: dict[str, float], suffix: str | None) -> bool:
     return pick(floats, "_Cutoff", suffix) > 1.0
 
 
-def color_adjust(floats: dict[str, float], suffix: str | None) -> dict | None:
-    """Poiyomi "Color Adjust" (gamma, saturation, brightness) if switched on and not neutral. Poiyomi 7 has no
-    toggle; there the values count whenever they differ from neutral. Hue stays separate (hue_shift)."""
+def color_adjust(floats: dict[str, float], suffix: str | None, tint=None) -> dict | None:
+    """Poiyomi "Color Adjust" (gamma, saturation, brightness; Poiyomi 10+ also chromatize and tint, RGBA with the strength
+    as alpha) if switched on and not neutral. Poiyomi 7 has no toggle; there the values count whenever they differ from
+    neutral. Hue stays separate (hue_shift)."""
     def val(base, default):
         if suffix and f"{base}_{suffix}" in floats:
             return float(floats[f"{base}_{suffix}"])
@@ -90,6 +91,10 @@ def color_adjust(floats: dict[str, float], suffix: str | None) -> dict | None:
         res["saturation"] = round(sat, 4)
     if abs(br) > 1e-3:
         res["brightness"] = round(br, 4)
+    if abs(val("_MainChromatize", 0.0)) > 1e-3:
+        res["chromatize"] = round(val("_MainChromatize", 0.0), 4)
+    if tint and tint[3] > 1e-3:
+        res["tint"] = [float(x) for x in tint]
     return res or None
 
 
@@ -238,13 +243,17 @@ def slot_entry(mat_path: str, mat: Material, renderer_anim: dict[str, float], id
         "discard_tiles": [list(t) for t in tiles],
         "toon": toon_params(floats, colors, mat.textures, sfx, idx.get, mat.tex_st, mat.keywords),
     }
-    adj = color_adjust(floats, sfx)
+    props = Props(floats, colors, mat.textures, sfx, idx.get)
+    # a tint limited by its own texture is left out: applied everywhere it would colour the wrong parts
+    adj = color_adjust(floats, sfx, None if props.t("_MainTintTexture") else props.c("_MainTintColor", (1, 1, 1, 0)))
     if adj:
         entry["color_adjust"] = adj
         mask = idx.get(mat.textures.get("_MainColorAdjustTexture"))
         if mask:
             entry["color_adjust_mask"] = mask
-    props = Props(floats, colors, mat.textures, sfx, idx.get)
+            levels = rgba_levels(props, "_MainColorAdjustTexture")
+            if levels:
+                entry["color_adjust_mask_levels"] = levels
     entry.update(alpha(props, mat.tex_st))
     kind = material_kind(mat, idx) if not tex else None
     if kind == "eye":
@@ -263,6 +272,9 @@ def slot_entry(mat_path: str, mat: Material, renderer_anim: dict[str, float], id
         entry["decals"] = found
         entry["decal_mask"] = idx.get(mat.textures.get("_DecalMask"))
         entry["decal_mask_st"] = mat.tex_st.get("_DecalMask", IDENTITY_ST)
+        levels = rgba_levels(props, "_DecalMask")
+        if levels:
+            entry["decal_mask_levels"] = levels
     if skipped:
         entry["decals_skipped"] = skipped
     return entry

@@ -42,6 +42,8 @@ class Overrides:
         self.blendshapes: dict[int, dict[int, float]] = {}
         self.names: dict[int, str] = {}  # GameObject fileID -> m_Name set by a prefab or scene ("Hair 1")
         self.removed: set[int] = set()  # GameObjects and components a prefab or scene deleted
+        self.active: dict[int, bool] = {}  # GameObject fileID -> m_IsActive set by a prefab or scene (Xilo: spare clothes off)
+        self.enabled: dict[int, bool] = {}  # renderer fileID -> m_Enabled set by a prefab or scene
 
     def merge(self, other: "Overrides"):
         for fid, m in other.materials.items():
@@ -50,6 +52,8 @@ class Overrides:
             self.blendshapes.setdefault(fid, {}).update(b)
         self.names.update(other.names)
         self.removed |= other.removed
+        self.active.update(other.active)
+        self.enabled.update(other.enabled)
 
     def targets(self) -> set[int]:
         return set(self.materials) | set(self.blendshapes)
@@ -138,6 +142,10 @@ class Project:
                 own.blendshapes.setdefault(fid, {})[int(sm.group(1))] = float(m.get("value") or 0)
             elif path == "m_Name" and m.get("value"):
                 own.names[fid] = str(m.get("value"))
+            elif path == "m_IsActive":
+                own.active[fid] = str(m.get("value")).strip() not in ("0", "")
+            elif path == "m_Enabled":
+                own.enabled[fid] = str(m.get("value")).strip() not in ("0", "")
         mod = inst.get("m_Modification") or {}
         for ref in (mod.get("m_RemovedGameObjects") or []) + (mod.get("m_RemovedComponents") or inst.get("m_RemovedComponents") or []):
             fid = self.map_to_fbx(ref_guid(ref) or src, int(ref.get("fileID", 0) or 0), fbx_guid) if isinstance(ref, dict) else None
@@ -555,7 +563,17 @@ def build_config(root: str, avatar: str | int | None = None, name: str | None = 
             slots = {m: n for m, n in slots.items() if m not in gone}
         ids = {renderer_file_id(m): m for m in slots}
         fixed = {f: ids[f] for f in ov.targets() if f in ids}
+        off_meshes = {}
+        # parts the avatar switches off (task 033, Xilo: spare tops, sweater, bodysuit): the menu switches them on
+        for m in slots:
+            off, disabled = ov.active.get(object_file_id(m)) is False, ov.enabled.get(renderer_file_id(m)) is False
+            if off or disabled:
+                name = ov.names.get(object_file_id(m), m)
+                inactive.append(name)
+                off_meshes[m] = {"parents": [], "off": [name] if off else [], "disabled": disabled}
     targets = assign_targets(ov, slots, shapes, mat_name, names, fixed)
+    if c["instance"] is not None:
+        scene_state.update({targets[m]: st for m, st in off_meshes.items() if targets.get(m) is not None})
     if c["instance"] is None:
         # unpacked: only meshes that appear as renderers in the avatar; the ones that are off there get what is left
         # over and stay only if the menu can switch them on (avatar_spec.drop_never_shown)
@@ -569,8 +587,8 @@ def build_config(root: str, avatar: str | int | None = None, name: str | None = 
         targets.update(assign_targets(left, rest, shapes, mat_name, free(off_names), free(fixed)))
         object_names.update(off_names)
         slots = {m: n for m, n in slots.items() if m in targets}
-        if inactive:
-            log(f"Hidden in the avatar: {inactive}")
+    if inactive:
+        log(f"Hidden in the avatar: {inactive}")
     defaults = default_materials(pr, fbx)
     by_name = {}
     for g, p in pr.idx.paths.items():

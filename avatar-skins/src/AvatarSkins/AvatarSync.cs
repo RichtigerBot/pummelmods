@@ -81,6 +81,9 @@ namespace AvatarSkins
         /// <summary>Host: avatars shown temporarily as a preview (not approved).</summary>
         private readonly HashSet<string> _previewing = new HashSet<string>();
         private bool _liveAllowed;
+        /// <summary>Host rule read from the lobby: emotes during minigames (true until the host says otherwise).</summary>
+        private bool _emoteMinigameAllowed = true;
+        internal static ConfigEntry<bool> EmoteMinigameCfg;
         private bool LiveNow => _isHost ? LiveCfg.Value : _liveAllowed;
         /// <summary>In the match and the host allows no changes: the state at match start applies.</summary>
         private bool Frozen => _wasInGame && !LiveNow;
@@ -91,6 +94,7 @@ namespace AvatarSkins
         private string _hint;
         /// <summary>Current hint is about the group server: offer to paste an invite code.</summary>
         private bool _hintServer, _serverHintShown;
+        private bool _asCards; // hints and questions are shown by the mod menu, not in OnGUI
         private string _inviteMsg;
         private Rect _panelRect = new Rect(40, 40, 560, 680);
         private Vector2 _scroll;
@@ -154,6 +158,8 @@ namespace AvatarSkins
             LiveCfg = B("AllowChangesInMatch", false,
                 "Host only: avatar settings of other players may change during the match. " +
                 "Off = the state at match start applies, changes only count in the lobby.");
+            EmoteMinigameCfg = B("EmotesInMinigames", true,
+                "Host only: players may use emotes during minigames. Off = emotes only in the lobby, on the board and on result screens. Fixed when the match starts.");
             PreviewCfg = B("PreviewBeforeApproval", false,
                 "Host only: show new avatars already before approval. Off = default figure until you accept (preview button available).");
             AlwaysShareCfg = B("AlwaysShare", true,
@@ -267,6 +273,7 @@ namespace AvatarSkins
                 if (PanelKey.Value.IsDown() && !PanelKeyTakenByModMenu)
                     TogglePanel();
                 UpdateCursor();
+                ShowCards();
                 if (_steamMissing)
                     return;
                 Receive();
@@ -498,11 +505,13 @@ namespace AvatarSkins
             list.AddRange(_members.Values.Select(m => m.Sha).Where(s => _approved.Contains(s)));
             string data = SyncProtocol.EncodeApproved(list.Distinct());
             string live = LiveCfg.Value ? "1" : "0";
-            if (data + "|" + live == _approvedSent)
+            string emo = EmoteMinigameCfg.Value ? "1" : "0";
+            if (data + "|" + live + "|" + emo == _approvedSent)
                 return;
             SteamMatchmaking.SetLobbyData(lob, SyncProtocol.ApprovedKey, data);
             SteamMatchmaking.SetLobbyData(lob, SyncProtocol.LiveKey, live);
-            _approvedSent = data + "|" + live;
+            SteamMatchmaking.SetLobbyData(lob, SyncProtocol.EmoteMinigameKey, emo);
+            _approvedSent = data + "|" + live + "|" + emo;
         }
 
         private bool ReadApproved(CSteamID lob)
@@ -512,6 +521,12 @@ namespace AvatarSkins
             {
                 _liveAllowed = live;
                 Log("host allows changes during the match: " + (live ? "yes" : "no"));
+            }
+            bool emo = EmoteRules.ParseMinigameRule(SteamMatchmaking.GetLobbyData(lob, SyncProtocol.EmoteMinigameKey));
+            if (emo != _emoteMinigameAllowed && !_wasInGame)
+            {
+                _emoteMinigameAllowed = emo;
+                Log("host allows emotes during minigames: " + (emo ? "yes" : "no"));
             }
             var set = SyncProtocol.DecodeApproved(SteamMatchmaking.GetLobbyData(lob, SyncProtocol.ApprovedKey));
             bool changed = false;
@@ -769,6 +784,33 @@ namespace AvatarSkins
             }
         }
 
+        /// <summary>Host rule for emotes during minigames: as host (or without a lobby) your own setting, otherwise the host's.</summary>
+        internal static bool EmotesInMinigames
+        {
+            get
+            {
+                var s = Instance;
+                if (s == null || s._steamMissing || s._isHost || s._lobby == 0)
+                    return EmoteMinigameCfg?.Value ?? true;
+                return s._emoteMinigameAllowed;
+            }
+        }
+
+        /// <summary>Emote (task 030) to all known players with the mod: id 0 = stop.</summary>
+        internal static void SendEmote(int id, int seq)
+        {
+            var s = Instance;
+            if (s == null || s._steamMissing)
+                return;
+            try
+            {
+                var msg = SyncProtocol.Encode(SyncProtocol.Kind.Emote, SyncProtocol.NoSha, id, seq);
+                foreach (ulong peer in s._members.Keys)
+                    s.Send(peer, msg);
+            }
+            catch (Exception e) { Plugin.Log.LogWarning("[Sync] emote: " + e.Message); }
+        }
+
         private void Receive()
         {
             for (int round = 0; round < 8; round++)
@@ -834,6 +876,10 @@ namespace AvatarSkins
                         if (set.Add(sha))
                             Log($"avatar arrived at \"{NameOf(from)}\"");
                     }
+                    break;
+                case SyncProtocol.Kind.Emote:
+                    if (_members.TryGetValue(from, out var em) && em.NetUserId >= 0)
+                        EmotePlayer.Instance?.Remote(em.NetUserId, index, em.Name);
                     break;
                 case SyncProtocol.Kind.Missing:
                     if (_downloads.TryGetValue(sha, out var dm) && dm.Source == from && dm.OwnerMissing(Time.unscaledTime))
@@ -1019,10 +1065,110 @@ namespace AvatarSkins
             }
         }
 
+        /// <summary>
+        /// Questions and hints as cards of the mod menu, same order as in <see cref="OnGUI"/>: hint, approval, own avatar, loading.
+        /// Without the mod menu OnGUI draws them.
+        /// </summary>
+        private void ShowCards()
+        {
+            _asCards = false;
+            if (_hint != null && !_panel)
+            {
+                // first line = title
+                int cut = _hint.IndexOf('\n');
+                var buttons = new List<string>();
+                var actions = new List<Action>();
+                if (_hintServer)
+                {
+                    buttons.Add("+" + Loc.T("Paste invite code"));
+                    actions.Add(PasteInviteFromHint);
+                }
+                buttons.Add(Loc.T("OK"));
+                actions.Add(CloseHint);
+                if (!_steamMissing)
+                {
+                    buttons.Add(Loc.T("Show status"));
+                    actions.Add(() => { CloseHint(); _panel = true; });
+                }
+                _asCards = Notice.Card("hint", cut < 0 ? _hint : _hint.Substring(0, cut), cut < 0 ? null : _hint.Substring(cut + 1), "warn",
+                    buttons.ToArray(), i => actions[i]());
+                if (!_asCards)
+                    return;
+            }
+            var pend = _panel ? null : FirstPending();
+            if (pend != null && _hint == null)
+            {
+                bool previewOn = PreviewCfg.Value || _previewing.Contains(pend.Sha);
+                var buttons = new List<string>
+                {
+                    "+" + Loc.F("Accept  [{0}]", Label(ApproveKey.Value)), "-" + Loc.F("Reject  [{0}]", Label(RejectKey.Value)),
+                };
+                if (!PreviewCfg.Value)
+                    buttons.Add(Loc.T(previewOn ? "Preview off" : "Preview"));
+                _asCards = Notice.Card("approve", Loc.T("New avatar – approval needed"), ApproveText(pend, previewOn), null, buttons.ToArray(), i =>
+                {
+                    if (i == 2)
+                        TogglePreview(pend);
+                    else
+                        Decide(pend, i == 0);
+                });
+                return;
+            }
+            string text = StatusText();
+            if (text != null)
+                _asCards = Notice.Card("status", null, text);
+            else if (Notice.Available)
+                _asCards = true;
+        }
+
+        private void CloseHint()
+        {
+            _hint = null;
+            _hintServer = false;
+        }
+
+        private void PasteInviteFromHint()
+        {
+            bool ok = PasteInvite();
+            _hint = _inviteMsg;
+            _hintServer = !ok;
+        }
+
+        private string ApproveText(SyncProtocol.Member p, bool previewOn)
+        {
+            int others = _members.Values.Count(IsPending) - 1;
+            return Loc.F("\"{0}\" wants to show an avatar ({1:0.0} MB).", p.Name, p.Size / 1048576.0) + "\n"
+                + (previewOn
+                    ? Loc.T("Preview on: only you see it already, the others only after your approval.")
+                    : Loc.T("Until you approve it, everyone (you too) sees the default figure."))
+                + (others > 0 ? "\n" + Loc.F("({0} more after this)", others) : "");
+        }
+
+        /// <summary>Question about the own avatar or loading progress, otherwise null.</summary>
+        private string StatusText()
+        {
+            if (NeedsOwnConfirm)
+                return Loc.F("Share your avatar \"{0}\" with the group?\n{1}: Yes – you confirm that you may distribute it.",
+                             Path.GetFileNameWithoutExtension(_ownPath), Label(ApproveKey.Value)) +
+                       (OwnTooHeavy ? "\n" + Loc.F("Note: {0} triangles, others only show up to {1}.", _ownTriangles, MaxTriangles.Value) : "");
+            if (_http.Count > 0)
+                return Loc.F("Loading avatar from the server … {0} %", Percent(_http.Keys.First()));
+            return _downloads.Count > 0 ? Loc.F("Loading avatar … {0} %", Percent(_downloads.Keys.First())) : null;
+        }
+
         private void OnGUI()
+        {
+            GUISkin old = GameSkin.Begin();
+            DrawGui();
+            GUI.skin = old;
+        }
+
+        private void DrawGui()
         {
             if (_panel)
                 _panelRect = GUILayout.Window(0x41565348, _panelRect, DrawPanel, $"Avatar Skins {MyPluginInfo.PLUGIN_VERSION} – Sync ({PanelKey.Value})");
+            if (_asCards)
+                return;
             if (_hint != null && !_panel)
             {
                 var r = new Rect(Screen.width / 2f - 320, 60, 640, 150);
@@ -1031,13 +1177,9 @@ namespace AvatarSkins
                 GUILayout.FlexibleSpace();
                 GUILayout.BeginHorizontal();
                 if (_hintServer && GUILayout.Button(Loc.T("Paste invite code"), GUILayout.Height(28)))
-                {
-                    bool ok = PasteInvite();
-                    _hint = _inviteMsg;
-                    _hintServer = !ok;
-                }
-                if (GUILayout.Button(Loc.T("OK"), GUILayout.Height(28))) { _hint = null; _hintServer = false; }
-                if (!_steamMissing && GUILayout.Button(Loc.T("Show status"), GUILayout.Height(28))) { _hint = null; _hintServer = false; _panel = true; }
+                    PasteInviteFromHint();
+                if (GUILayout.Button(Loc.T("OK"), GUILayout.Height(28))) CloseHint();
+                if (!_steamMissing && GUILayout.Button(Loc.T("Show status"), GUILayout.Height(28))) { CloseHint(); _panel = true; }
                 GUILayout.EndHorizontal();
                 GUILayout.EndArea();
             }
@@ -1048,50 +1190,23 @@ namespace AvatarSkins
                 DrawApprovePrompt(pend);
                 return;
             }
-            string text = null;
-            if (NeedsOwnConfirm)
-                text = Loc.F("Share your avatar \"{0}\" with the group?\n{1}: Yes – you confirm that you may distribute it.",
-                             Path.GetFileNameWithoutExtension(_ownPath), Label(ApproveKey.Value)) +
-                       (OwnTooHeavy ? "\n" + Loc.F("Note: {0} triangles, others only show up to {1}.", _ownTriangles, MaxTriangles.Value) : "");
-            else
-            {
-                if (_http.Count > 0)
-                    text = Loc.F("Loading avatar from the server … {0} %", Percent(_http.Keys.First()));
-                else if (_downloads.Count > 0)
-                    text = Loc.F("Loading avatar … {0} %", Percent(_downloads.Keys.First()));
-            }
+            string text = StatusText();
             if (text == null)
                 return;
             var style = new GUIStyle(GUI.skin.box) { fontSize = 18, alignment = TextAnchor.MiddleCenter, wordWrap = true };
             GUI.Box(new Rect(Screen.width / 2f - 300, Screen.height - 130, 600, 64), text, style);
         }
 
-        private static Texture2D _dark;
-
         /// <summary>Clear approval prompt at the top centre, with buttons (mouse) and keys.</summary>
         private void DrawApprovePrompt(SyncProtocol.Member p)
         {
-            if (_dark == null)
-            {
-                _dark = new Texture2D(1, 1);
-                _dark.SetPixel(0, 0, new Color(0.05f, 0.05f, 0.08f, 0.93f));
-                _dark.Apply();
-            }
             bool previewOn = PreviewCfg.Value || _previewing.Contains(p.Sha);
-            int others = _members.Values.Count(IsPending) - 1;
             var r = new Rect(Screen.width / 2f - 360, 40, 720, 230);
-            var bg = new GUIStyle(GUI.skin.box) { normal = { background = _dark } };
-            GUI.Box(r, GUIContent.none, bg);
+            GUI.Box(r, GUIContent.none);
             GUILayout.BeginArea(new Rect(r.x + 20, r.y + 14, r.width - 40, r.height - 28));
-            var title = new GUIStyle(GUI.skin.label) { fontSize = 26, fontStyle = FontStyle.Bold, alignment = TextAnchor.MiddleCenter, normal = { textColor = new Color(1f, 0.85f, 0.3f) } };
-            var body = new GUIStyle(GUI.skin.label) { fontSize = 18, alignment = TextAnchor.MiddleCenter, wordWrap = true, normal = { textColor = Color.white } };
-            GUILayout.Label(Loc.T("New avatar – approval needed"), title);
-            GUILayout.Label(Loc.F("\"{0}\" wants to show an avatar ({1:0.0} MB).", p.Name, p.Size / 1048576.0), body);
-            GUILayout.Label(previewOn
-                ? Loc.T("Preview on: only you see it already, the others only after your approval.")
-                : Loc.T("Until you approve it, everyone (you too) sees the default figure."), body);
-            if (others > 0)
-                GUILayout.Label(Loc.F("({0} more after this)", others), body);
+            GUILayout.Label(Loc.T("New avatar – approval needed"),
+                new GUIStyle(GUI.skin.label) { fontSize = 26, fontStyle = FontStyle.Bold, alignment = TextAnchor.MiddleCenter });
+            GUILayout.Label(ApproveText(p, previewOn), new GUIStyle(GUI.skin.label) { fontSize = 18, alignment = TextAnchor.MiddleCenter, wordWrap = true });
             GUILayout.FlexibleSpace();
             var btn = new GUIStyle(GUI.skin.button) { fontSize = 18 };
             GUILayout.BeginHorizontal();
@@ -1118,11 +1233,16 @@ namespace AvatarSkins
                 {
                     bool v = GUILayout.Toggle(LiveCfg.Value, Loc.T(" Allow changes during the match (host)"));
                     if (v != LiveCfg.Value) { LiveCfg.Value = v; _nextTick = 0; }
+                    bool em = GUILayout.Toggle(EmoteMinigameCfg.Value, Loc.T(" Allow emotes during minigames (host)"));
+                    if (em != EmoteMinigameCfg.Value) { EmoteMinigameCfg.Value = em; _nextTick = 0; }
                     bool f = GUILayout.Toggle(ApproveFriendsCfg.Value, Loc.T(" Approve avatars of Steam friends automatically (host)"));
                     if (f != ApproveFriendsCfg.Value) { ApproveFriendsCfg.Value = f; _nextTick = 0; }
                 }
                 else
+                {
                     GUILayout.Label(Loc.F("Changes during the match: {0} (set by the host)", Loc.T(_liveAllowed ? "allowed" : "only in the lobby")));
+                    GUILayout.Label(Loc.F("Emotes during minigames: {0} (set by the host)", Loc.T(_emoteMinigameAllowed ? "allowed" : "off")));
+                }
 
                 // own avatar
                 GUILayout.Space(6);

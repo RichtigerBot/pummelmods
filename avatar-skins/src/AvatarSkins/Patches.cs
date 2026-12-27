@@ -28,6 +28,7 @@ namespace AvatarSkins
         [HarmonyPostfix, HarmonyPatch(typeof(PlayerAnimation), nameof(PlayerAnimation.SetPlayer), typeof(GamePlayer))]
         private static void AnimSetPlayer(PlayerAnimation __instance, GamePlayer player)
         {
+            EmotePlayer.Register(__instance, NetUid(player), IsOwn(player)); // task 030: also without avatar
             Attach(__instance, player?.Name, IsOwn(player), NetUid(player), __instance.skinnedRenderer, () => AnimHat(__instance), () => AnimCape(__instance), () => AnimExtra(__instance));
         }
 
@@ -56,6 +57,7 @@ namespace AvatarSkins
                 if (!is_filled)
                 {
                     LobbyPreviews.Remove(anim);
+                    EmotePlayer.Unregister(anim);
                     Detach(anim);
                     return;
                 }
@@ -65,6 +67,7 @@ namespace AvatarSkins
                     name = ZP.Net.NetSystem.MyPlayer.Name;
                 int uid = is_ai ? -1 : owner_id;
                 LobbyPreviews[anim] = (name, local, uid);
+                EmotePlayer.Register(anim, uid, local);
                 Attach(anim, name, local, uid, anim.skinnedRenderer, () => AnimHat(anim), () => AnimCape(anim), () => AnimExtra(anim));
             }
             catch (Exception e)
@@ -83,6 +86,7 @@ namespace AvatarSkins
         [HarmonyPostfix, HarmonyPatch(typeof(PlayerCosmetics), nameof(PlayerCosmetics.SetPlayer), typeof(GamePlayer))]
         private static void CosSetPlayer(PlayerCosmetics __instance, GamePlayer player)
         {
+            EmotePlayer.Register(__instance, NetUid(player), IsOwn(player));
             Attach(__instance, player?.Name, IsOwn(player), NetUid(player), __instance.skinnedRenderer, () => CosHat(__instance), () => CosCape(__instance));
         }
 
@@ -139,6 +143,7 @@ namespace AvatarSkins
             inst.name = "Avatar clone " + Path.GetFileNameWithoutExtension(path);
             var driver = inst.AddComponent<AvatarDriver>();
             driver.CloneOffset = offset;
+            driver.Own = true;
             inst.SetActive(true);
             if (!driver.Init(LocalOwner, LocalOwner.transform, LocalRenderer, template, AvatarSettings.Empty, null, null, null, clone: true))
             {
@@ -198,6 +203,7 @@ namespace AvatarSkins
                 var inst = UnityEngine.Object.Instantiate(template.Root);
                 inst.name = "Avatar " + (shared != null ? "geteilt " + AvatarAssignment.CleanName(playerName) : Path.GetFileNameWithoutExtension(file));
                 var driver = inst.AddComponent<AvatarDriver>();
+                driver.Own = isLocal;
                 inst.SetActive(true);
                 if (!driver.Init(owner, owner.transform, renderer, template, settings, hat, cape, extra))
                 {

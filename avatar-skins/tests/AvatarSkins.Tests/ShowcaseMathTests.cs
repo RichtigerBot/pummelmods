@@ -155,6 +155,16 @@ public class ShowcaseMathTests
         Assert.True(ShowcaseMath.Inside(5, 5, 0, 0, 10, 10));
         Assert.False(ShowcaseMath.Inside(5, 5, 0, 0, 0, 0));
     }
+
+    [Fact]
+    public void Menu_does_not_change_another_player_with_the_same_avatar()
+    {
+        const string own = "/a/Xilo.vrm";
+        Assert.True(ShowcaseMath.OwnMenuApplies(true, "/a/xilo.vrm", own));
+        Assert.False(ShowcaseMath.OwnMenuApplies(false, own, own));     // same file, other player
+        Assert.False(ShowcaseMath.OwnMenuApplies(true, "/a/Split.vrm", own));
+        Assert.False(ShowcaseMath.OwnMenuApplies(true, own, null));
+    }
 }
 
 namespace AvatarSkins.Tests
@@ -166,6 +176,29 @@ namespace AvatarSkins.Tests
         {
             Xunit.Assert.DoesNotContain(RenderTags.HiddenType, RenderTags.KnownTypes);
             Xunit.Assert.False(string.IsNullOrEmpty(RenderTags.HiddenType));
+        }
+    }
+}
+
+namespace AvatarSkins.Tests
+{
+    public class ToonShaderSourceTests
+    {
+        private static string Shader([System.Runtime.CompilerServices.CallerFilePath] string here = "") =>
+            System.IO.File.ReadAllText(System.IO.Path.Combine(System.IO.Path.GetDirectoryName(here), "..", "..",
+                "unity", "AvatarSkinsShaders", "Assets", "AvatarSkins", "AvatarSkinsToon.shader"));
+
+        /// <summary>Task 035: a vertex with outline mask 0 was sent out of view on its own; its triangles stretched to the
+        /// screen centre (stripes on the score screen). Only the material-wide width may drop the pass; the mask clips per pixel.</summary>
+        [Xunit.Fact]
+        public void Outline_mask_does_not_move_single_vertices_out_of_view()
+        {
+            string s = Shader();
+            string pass = s.Substring(s.IndexOf("Name \"OUTLINE\"", System.StringComparison.Ordinal));
+            pass = pass.Substring(0, pass.IndexOf("ENDCG", System.StringComparison.Ordinal));
+            Xunit.Assert.DoesNotContain("w > 0 ?", pass);
+            Xunit.Assert.Contains("_OutlineWidth > 0 ?", pass);
+            Xunit.Assert.Contains("clip(tex2D(_OutlineMask", pass);
         }
     }
 }

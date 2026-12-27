@@ -655,6 +655,19 @@ namespace AvatarSkins.Tests
         }
 
         [Fact]
+        public void Old_radial_key_R_becomes_F()
+        {
+            var r = ConfigCompat.Find("Avatars", "RadialMenuKey").Value;
+            Assert.Equal("Avatars", r.OldSection);
+            Assert.Equal("RadialKey", r.OldKey);
+            Assert.Equal("F", ConfigCompat.MapValue("RadialMenuKey", "R"));
+            Assert.Equal("F", ConfigCompat.MapValue("RadialMenuKey", " r "));
+            Assert.Equal("G", ConfigCompat.MapValue("RadialMenuKey", "G"));                         // chosen on purpose
+            Assert.Equal("R + LeftShift", ConfigCompat.MapValue("RadialMenuKey", "R + LeftShift")); // not the old default
+            Assert.Equal("R", ConfigCompat.MapValue("ToggleKey", "R"));                             // other keys untouched
+        }
+
+        [Fact]
         public void Renames_unique_and_english()
         {
             var news = new HashSet<string>();

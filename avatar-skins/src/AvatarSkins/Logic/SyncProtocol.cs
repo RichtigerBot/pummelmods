@@ -15,6 +15,8 @@ namespace AvatarSkins
         public const string ApprovedKey = "avsk.ok";
         /// <summary>Host lobby data: "1" = settings may change during the match.</summary>
         public const string LiveKey = "avsk.live";
+        /// <summary>Lobby data of the host: "1" = emotes during minigames allowed, "0" = not (task 030).</summary>
+        public const string EmoteMinigameKey = "avsk.emote.mg";
         /// <summary>Channel for SteamNetworkingMessages; the game itself only uses the old P2P interface (channels 0 and 1).</summary>
         public const int Channel = 7;
         public const int ChunkSize = 64 * 1024;
@@ -112,7 +114,10 @@ namespace AvatarSkins
 
         // ---- Binary messages: [type][32-byte SHA][int index][int total][data] ----
 
-        public enum Kind : byte { Want = 1, Chunk = 2, Missing = 3, Settings = 4, Have = 5 }
+        /// <summary>Emote (task 030): index = emote id (0 = stop), total = running number, sha = <see cref="NoSha"/>.
+        /// Mod versions without emotes drop kinds above 5.</summary>
+        public enum Kind : byte { Want = 1, Chunk = 2, Missing = 3, Settings = 4, Have = 5, Emote = 6 }
+        public static readonly string NoSha = new string('0', 64);
         private const int HeaderSize = 1 + 32 + 4 + 4;
 
         public static byte[] Encode(Kind kind, string sha, int index, int total, byte[] data = null, int offset = 0, int count = 0)
@@ -132,7 +137,7 @@ namespace AvatarSkins
             kind = 0;
             sha = null;
             index = total = dataOffset = 0;
-            if (b == null || b.Length < HeaderSize || b[0] < 1 || b[0] > 5)
+            if (b == null || b.Length < HeaderSize || b[0] < 1 || b[0] > (byte)Kind.Emote)
                 return false;
             kind = (Kind)b[0];
             var h = new byte[32];

@@ -7,15 +7,13 @@ public class LobbyPresetTests
     public void First_preset_once_per_lobby_for_the_own_slot()
     {
         var p = new LobbyPreset();
-        Assert.False(p.ShouldApply(7, false, true, own: false, 0, false, false, false));  // someone else's slot
-        Assert.False(p.ShouldApply(7, false, true, true, 1, false, false, false));        // second local player
-        Assert.False(p.ShouldApply(7, false, true, true, 0, true, false, false));         // bot
-        Assert.False(p.ShouldApply(7, false, true, true, 0, false, true, false));         // loading a save game
-        Assert.False(p.ShouldApply(7, true, true, true, 0, false, false, false));         // already filled: just an update
-        Assert.False(p.ShouldApply(0, false, true, true, 0, false, false, false));        // no lobby
-        Assert.True(p.ShouldApply(7, false, true, true, 0, false, false, false));
-        Assert.False(p.ShouldApply(7, false, true, true, 0, false, false, false));        // back from a match: not again
-        Assert.True(p.ShouldApply(8, false, true, true, 0, false, false, false));         // next lobby
+        Assert.False(p.ShouldApply(7, -1, true, false));  // no own slot yet
+        Assert.False(p.ShouldApply(7, 0, false, false));  // slot filled before the lobby window is shown (host)
+        Assert.False(p.ShouldApply(7, 0, true, true));    // loading a save game
+        Assert.True(p.ShouldApply(7, 0, true, false));    // filled earlier, still applied
+        Assert.False(p.ShouldApply(7, 0, true, false));   // later frames: manual changes stay
+        Assert.False(p.ShouldApply(7, 3, true, false));   // other slot in the same lobby
+        Assert.True(p.ShouldApply(-8, 0, true, false));   // next lobby (instance IDs may be negative)
     }
 
     [Fact]

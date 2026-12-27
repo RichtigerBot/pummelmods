@@ -91,9 +91,9 @@ namespace AvatarSkins
 
         internal static void BindConfig(ConfigFile cfg)
         {
-            DevToolsCfg = cfg.Bind("Debug", "DevTools", false,
+            DevToolsCfg = ConfigMigrator.Bind(cfg, "Debug", "DevTools", false,
                 "Developer tools: \"Looks wrong\" below the radial, avatar check (F9). Can be switched in the F9 window.");
-            PerfKey = cfg.Bind("Debug", "PerfKey", new KeyboardShortcut(KeyCode.F9),
+            PerfKey = ConfigMigrator.Bind(cfg, "Debug", "PerfKey", new KeyboardShortcut(KeyCode.F9),
                 "Performance window: FPS, avatars, triangles, time in the mod, benchmark.");
         }
 
@@ -202,7 +202,8 @@ namespace AvatarSkins
         {
             if (!_open)
                 return;
-            var r = new Rect(10, 10, 560, 360 + 20 * _benchLines.Count);
+            GUISkin old = GameSkin.Begin();
+            var r = new Rect(10, 10, 580, 420 + 22 * _benchLines.Count);
             GUILayout.BeginArea(r, GUI.skin.box);
             var st = new GUIStyle(GUI.skin.label) { fontSize = 14, wordWrap = true };
             GUILayout.Label($"Avatar Skins – Performance ({PerfKey.Value})", new GUIStyle(st) { fontStyle = FontStyle.Bold });
@@ -251,6 +252,7 @@ namespace AvatarSkins
             foreach (var l in _benchLines)
                 GUILayout.Label(l, st);
             GUILayout.EndArea();
+            GUI.skin = old;
         }
     }
 }

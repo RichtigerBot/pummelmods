@@ -192,7 +192,7 @@ def dependencies(root: str, table: dict | None = None) -> dict:
     table = table if table is not None else load_table()
     present: set[str] = set()
     yaml_files = []
-    poi: set[str] = set()
+    poi: dict[str, set] = collections.defaultdict(set)   # package id → versions of its locked shaders
     unity: set[str] = set()
     for dp, _, fs in os.walk(os.path.join(root, "Assets")):
         for f in fs:
@@ -215,7 +215,7 @@ def dependencies(root: str, table: dict | None = None) -> dict:
                 except OSError:
                     continue
                 if b"Locked/" in head and (m := _POI.search(head)):
-                    poi.add(m.group(1).decode())
+                    poi["poiyomi-pro" if b"Poiyomi Pro" in head else "com.poiyomi.toon"].add(m.group(1).decode())
     used: dict[str, dict] = {}          # package id → {"files": set, "since": set}
     unknown: dict[str, set] = collections.defaultdict(set)   # kind → guids
     textures: set[str] = set()
@@ -251,13 +251,12 @@ def dependencies(root: str, table: dict | None = None) -> dict:
             "min_version": max(u["since"], key=version_key) if u["since"] else "",
             "files": len(u["files"]),
         })
-    if poi:
-        e = next((x for x in packages if x["id"] == "com.poiyomi.toon"), None)
+    for pid, versions in poi.items():
+        e = next((x for x in packages if x["id"] == pid), None)
         if e is None:
-            e = {"id": "com.poiyomi.toon", "name": pk.get("com.poiyomi.toon", {}).get("name", "Poiyomi Toon"),
-                 "min_version": "", "files": 0}
+            e = {"id": pid, "name": pk.get(pid, {}).get("name", "Poiyomi"), "min_version": "", "files": 0}
             packages.append(e)
-        e["locked_versions"] = sorted(poi, key=version_key)
+        e["locked_versions"] = sorted(versions, key=version_key)
     packages.sort(key=lambda x: x["id"])
     return {
         "unity": max(unity, key=version_key) if unity else "",
@@ -307,6 +306,11 @@ def main(argv) -> None:
     if a.build_table:
         dirs = sorted({os.path.dirname(p) for d in a.build_table for p in glob.glob(os.path.join(d, "*", "Packages", "*", "package.json"))})
         t = build_table(dirs)
+        # packages that are no VPM package (Poiyomi Pro comes as a .unitypackage) stay from the current table
+        old = load_table()
+        gone = {pid for pid in old.get("packages", {}) if pid not in t["packages"]}
+        t["packages"].update({pid: old["packages"][pid] for pid in gone})
+        t["guids"].update({g: e for g, e in old.get("guids", {}).items() if e[0] in gone and g not in t["guids"]})
         with open(TABLE, "w", encoding="utf-8") as f:
             json.dump(t, f, separators=(",", ":"), sort_keys=True)
         print(f"{len(t['guids'])} GUIDs from {len(t['packages'])} packages → {TABLE}")

@@ -3,18 +3,18 @@ namespace AvatarSkins
     /// <summary>
     /// Task 019: on joining a lobby the game's first loadout (preset A: colour, skin, hat, cape) is put on the own slot.
     /// If its colour is taken, the colour from joining stays (the game itself would pick some other free colour).
-    /// Once per lobby, so returning from a match or later manual changes are not overwritten.
+    /// Once per lobby, so later manual changes are not overwritten.
     /// </summary>
     public sealed class LobbyPreset
     {
-        private ulong _doneFor;
+        private int? _doneFor;
 
-        /// <summary>Apply now? Only when the own (first local, human) slot has just been filled, in a lobby not handled
-        /// yet, without a loaded save game and not in team mode (there the team decides the colour).</summary>
-        public bool ShouldApply(ulong lobby, bool wasFilled, bool isFilled, bool own, short localId, bool isAi,
-            bool loadingSave, bool teamMode)
+        /// <summary>Apply now? Asked every frame while a lobby is open. <paramref name="lobby"/> identifies the lobby
+        /// object, not the Steam lobby: a local lobby has no Steam ID, and an online host gets it only after the own
+        /// slot is filled. <paramref name="slot"/> is the slot of the first local player, -1 while there is none.</summary>
+        public bool ShouldApply(int lobby, int slot, bool slotVisible, bool loadingSave)
         {
-            if (lobby == 0 || lobby == _doneFor || wasFilled || !isFilled || !own || isAi || localId != 0 || loadingSave)
+            if (lobby == _doneFor || slot < 0 || !slotVisible || loadingSave)
                 return false;
             _doneFor = lobby;
             return true;

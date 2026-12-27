@@ -87,8 +87,6 @@ namespace AvatarSkins
             Write(state);
         }
 
-        internal static void Reset() => Write(new Dictionary<string, int>());
-
         private static readonly ResetUndo _resetUndo = new ResetUndo();
 
         private static Dictionary<string, int> Changed() => Data(out _)?.Clean(State());
@@ -117,7 +115,7 @@ namespace AvatarSkins
         private static void ApplyOwn(string path, Dictionary<string, int> state)
         {
             foreach (var d in AvatarDriver.All)
-                if (d != null && string.Equals(d.File, path, StringComparison.OrdinalIgnoreCase))
+                if (d != null && ShowcaseMath.OwnMenuApplies(d.Own, d.File, path))
                     d.ApplyExpressions(state);
         }
 
@@ -150,7 +148,6 @@ namespace AvatarSkins
             ApplyOwn(path, state);
         }
 
-        /// <summary>Entries for the mod menu (modmenue.pummelparty), section "Expressions".</summary>
         /// <summary>Opens the avatar folder (config Folder, else BepInEx/data/avatar-skins). Under Proton Wine hands it to its explorer.</summary>
         private static void OpenFolder()
         {
@@ -166,7 +163,6 @@ namespace AvatarSkins
             }
         }
 
-        private static string _importStatus;
         private static List<VrcLocalData.Candidate> _vrcFiles;
         private static string _vrcFilesFor;
         private static float _vrcFilesAt;
@@ -207,13 +203,13 @@ namespace AvatarSkins
                 var data = Data(out string reason);
                 if (data == null)
                 {
-                    _importStatus = reason;
+                    Notice.Show(reason, "warn", 4f);
                     return;
                 }
                 var files = VrcFiles(data, true);
                 if (files.Count == 0)
                 {
-                    _importStatus = Loc.T("No VRChat settings found for this avatar.");
+                    Notice.Show(Loc.T("No VRChat settings found for this avatar."), "warn", 4f);
                     return;
                 }
                 var pick = files[ChosenIndex(files)];
@@ -224,99 +220,57 @@ namespace AvatarSkins
                 foreach (var kv in r.State)
                     state[kv.Key] = kv.Value;
                 Write(state);
-                _importStatus = Loc.F("{0} of {1} entries taken from VRChat ({2}).", r.Matched, data.Controls.Count,
-                    File.GetLastWriteTime(file).ToString("yyyy-MM-dd HH:mm"));
+                Notice.Show(Loc.F("{0} of {1} entries taken from VRChat ({2}).", r.Matched, data.Controls.Count,
+                    File.GetLastWriteTime(file).ToString("yyyy-MM-dd HH:mm")), "ok", 5f);
                 Plugin.Log.LogInfo($"VRChat import: {file}: {r.Matched}/{data.Controls.Count}" +
                     (r.Unmatched.Count > 0 ? ", values without option: " + string.Join(", ", r.Unmatched.ToArray()) : ""));
             }
             catch (Exception e)
             {
-                _importStatus = e.Message;
+                Notice.Show(e.Message, "warn", 5f);
                 Plugin.Log.LogWarning("VRChat import: " + e);
             }
         }
 
+        /// <summary>
+        /// Actions for the mod menu (modmenue.pummelparty). The expressions themselves are only in the radial menu: dozens of
+        /// entries would bury the settings here.
+        /// </summary>
         internal static IEnumerable Items()
         {
+            string own = Loc.T("Your avatar");
             yield return new Dictionary<string, object>
             {
-                ["Kind"] = "Button", ["Section"] = "Avatar Skins", ["Label"] = Loc.T("Open VRM folder"),
+                ["Kind"] = "Button", ["Section"] = own, ["Label"] = Loc.T("Open VRM folder"),
                 ["Detail"] = Plugin.AvatarDir, ["Run"] = (Action)OpenFolder,
             };
             yield return new Dictionary<string, object>
             {
-                ["Kind"] = "Button", ["Section"] = "Avatar Skins", ["Label"] = Loc.T("Sync window (status, approvals)"),
-                ["Detail"] = Loc.T("Opens the previous Avatar Skins window. Its functions move into this menu step by step."),
+                ["Kind"] = "Button", ["Section"] = own, ["Label"] = Loc.T("Sync window (status, approvals)"),
+                ["Detail"] = Loc.T("Players with the mod, transfers, approvals and the settings of your avatar."),
                 ["Run"] = (Action)AvatarSync.TogglePanel,
             };
-            string section = Loc.T("Expressions");
-            var data = Data(out string reason);
-            if (data == null)
-            {
-                yield return new Dictionary<string, object> { ["Kind"] = "Info", ["Section"] = section, ["Label"] = reason };
-                yield break;
-            }
+            var data = Data(out _);
             yield return new Dictionary<string, object>
             {
-                ["Kind"] = "Button", ["Section"] = section, ["Label"] = Loc.T("Import VRChat settings"),
-                ["Detail"] = _importStatus ?? Loc.T("Takes the values you last used for this avatar in VRChat (LocalAvatarData)."),
+                ["Kind"] = "Button", ["Section"] = own, ["Label"] = Loc.T("Import VRChat settings"),
+                ["Detail"] = Loc.T("Takes the values you last used for this avatar in VRChat (LocalAvatarData)."),
+                ["Blocked"] = (Func<string>)(() => Data(out string reason) == null ? reason : null),
                 ["Run"] = (Action)ImportVrchat,
             };
-            var vrcFiles = VrcFiles(data);
+            var vrcFiles = data != null ? VrcFiles(data) : new List<VrcLocalData.Candidate>();
             if (vrcFiles.Count > 1) // several uploads of this avatar: the player picks which one
             {
                 var labels = vrcFiles.Select(f => f.Label).ToArray();
                 yield return new Dictionary<string, object>
                 {
-                    ["Kind"] = "Choice", ["Section"] = section, ["Label"] = Loc.T("VRChat file"),
+                    ["Kind"] = "Choice", ["Section"] = own, ["Label"] = Loc.T("VRChat file"),
                     ["Detail"] = Loc.T("Several VRChat uploads fit this avatar. Newest first; pick the one you wore."),
                     ["Options"] = labels,
                     ["Get"] = (Func<int>)(() => ChosenIndex(vrcFiles)),
                     ["Set"] = (Action<int>)(v => _vrcChosen = vrcFiles[Math.Max(0, Math.Min(v, vrcFiles.Count - 1))].File),
                 };
             }
-            foreach (var c in data.Controls)
-            {
-                var ctl = c;
-                var item = new Dictionary<string, object>
-                {
-                    ["Section"] = section,
-                    ["Label"] = ctl.Name,
-                    ["Detail"] = ctl.Path,
-                };
-                if (ctl.IsRadial)
-                {
-                    // the mod menu has no slider: steps of 10 %
-                    var steps = new string[11];
-                    for (int i = 0; i < steps.Length; i++)
-                        steps[i] = (i * 10) + " %";
-                    item["Kind"] = "Choice";
-                    item["Options"] = steps;
-                    item["Get"] = (Func<int>)(() => (int)Math.Round(Get(ctl) / 10.0));
-                    item["Set"] = (Action<int>)(v => Set(ctl, Math.Max(0, Math.Min(v, 10)) * 10));
-                }
-                else if (ctl.IsToggle && ctl.Count == 2)
-                {
-                    item["Kind"] = "Toggle";
-                    item["Get"] = (Func<bool>)(() => Get(ctl) == 1);
-                    item["Set"] = (Action<bool>)(v => Set(ctl, v ? 1 : 0));
-                }
-                else
-                {
-                    var opts = new string[ctl.Options.Length];
-                    for (int i = 0; i < opts.Length; i++)
-                        opts[i] = OptionLabel(ctl.Options[i]);
-                    item["Kind"] = "Choice";
-                    item["Options"] = opts;
-                    item["Get"] = (Func<int>)(() => Get(ctl));
-                    item["Set"] = (Action<int>)(v => Set(ctl, v));
-                }
-                yield return item;
-            }
-            yield return new Dictionary<string, object>
-            {
-                ["Kind"] = "Button", ["Section"] = section, ["Label"] = Loc.T("Reset expressions"), ["Run"] = (Action)Reset,
-            };
         }
     }
 }

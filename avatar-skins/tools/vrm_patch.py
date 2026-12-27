@@ -153,6 +153,18 @@ def calculated_mask(spec: dict, max_side: int) -> bytes:
     import io
     from toon_params import mask_pixels
 
+    if spec.get("rgba"):  # all four channels, each with its own levels
+        from toon_params import apply_levels
+        with Image.open(spec["tex"]) as im:
+            im = im.convert("RGBA")
+        f = min(1.0, max_side / max(im.size))
+        im = im.resize((max(1, int(im.size[0] * f)), max(1, int(im.size[1] * f))), Image.LANCZOS)
+        im = Image.merge("RGBA", [ch.point([int(max(0.0, min(1.0, apply_levels(x / 255, lv))) * 255 + 0.5) for x in range(256)]) if lv else ch
+                                  for ch, lv in zip(im.split(), spec["rgba"])])
+        buf = io.BytesIO()
+        im.save(buf, "PNG", optimize=True)
+        return buf.getvalue()
+
     def channel(d):
         if not d or not d.get("tex"):
             return None
@@ -637,7 +649,7 @@ def add_runtime_decals(js: dict, binary: bytes, spec: dict, expr: dict, encode=e
     """Materials whose decals the menu changes (effects "decals"): all their decals as extras.avatarSkinsDecals
     (texture, placement, blend, default colour/fade/hue); the shader draws them, the export does not bake them.
     Returns (new BIN, number of materials)."""
-    from toon_params import decal_geometry  # noqa: PLC0415
+    from toon_params import decal_geometry, rgba_mask  # noqa: PLC0415
     names = runtime_slots(expr, "decals")
     by_name = {}
     for mesh, ms in spec.get("meshes", {}).items():
@@ -675,7 +687,7 @@ def add_runtime_decals(js: dict, binary: bytes, spec: dict, expr: dict, encode=e
                            "maskChannel": int(d.get("maskChannel", 0)) % 4, "color": [float(x) for x in d.get("color", [1, 1, 1, 1])],
                            "alpha": float(d.get("alpha", 1.0)), "hue": round(float(d.get("hue", 0.0)) % 1.0, 4)})
         m.setdefault("extras", {})["avatarSkinsDecals"] = {
-            "mask": index_of(s.get("decal_mask")), "maskST": [float(x) for x in s.get("decal_mask_st") or [1, 1, 0, 0]],
+            "mask": index_of(rgba_mask(s.get("decal_mask"), s.get("decal_mask_levels"))), "maskST": [float(x) for x in s.get("decal_mask_st") or [1, 1, 0, 0]],
             "decals": decals}
         n += 1
     return binary, n

@@ -466,7 +466,13 @@ def runtime_color_slot(s: dict) -> dict:
     """Slot whose colour the menu changes: hue, tint, colour adjust and the alpha mod are not baked, the shader
     applies them (vrm_patch.add_color_defaults writes the default values)."""
     c = list(s.get("color") or [1, 1, 1, 1])
-    return dict(s, hue_shift=0.0, color=[1.0, 1.0, 1.0, c[3] if len(c) > 3 else 1.0], color_adjust=None, alpha_mod=None)
+    return dict(s, hue_shift=0.0, color=[1.0, 1.0, 1.0, c[3] if len(c) > 3 else 1.0], color_adjust=baked_only(s.get("color_adjust")),
+                alpha_mod=None)
+
+
+def baked_only(adj: dict | None) -> dict | None:
+    """The part of a colour adjust neither the mod's shader nor the 3D preview can apply: it is always baked."""
+    return {k: v for k, v in (adj or {}).items() if k in ("chromatize", "tint")} or None
 
 
 def visible_decals(s: dict) -> list[dict]:
@@ -732,7 +738,7 @@ def blend_colors(base, blend, mode):
     return blend  # 0: replace
 
 
-def bake_decal_pixels(base, w, h, layers, mask=None, mask_st=(1, 1, 0, 0)):
+def bake_decal_pixels(base, w, h, layers, mask=None, mask_st=(1, 1, 0, 0), mask_levels=None):
     """Apply decals to base pixels (n, 4) in sRGB (n = w * h, row 0 at the bottom).
     layers: [(decal dict, texture array (th, tw, 4) in sRGB or None)]; mask: (mh, mw, 4) or None."""
     ys, xs = np.divmod(np.arange(w * h), w)
@@ -740,6 +746,8 @@ def bake_decal_pixels(base, w, h, layers, mask=None, mask_st=(1, 1, 0, 0)):
     v = (ys + 0.5) / h
     rgb = srgb_to_linear(base[:, :3].astype(np.float32))
     mvals = sample(mask, u * mask_st[0] + mask_st[2], v * mask_st[1] + mask_st[3]) if mask is not None else None
+    if mvals is not None:
+        mvals = level_values(mvals, mask_levels)
     for d, tex in layers:
         du, dv = decal_uv(u, v, d)
         inside = np.ones_like(du) if d.get("tiled") else ((du >= 0) & (du <= 1) & (dv >= 0) & (dv <= 1)).astype(np.float32)
@@ -752,6 +760,8 @@ def bake_decal_pixels(base, w, h, layers, mask=None, mask_st=(1, 1, 0, 0)):
         drgb = srgb_to_linear(col[:, :3]) * srgb_to_linear(c[:3])  # texture and colour are sRGB; Unity works linear
         if d.get("hue"):
             drgb = srgb_to_linear(hsv_rotate(linear_to_srgb(drgb), d["hue"]))
+        if d.get("adjust"):
+            drgb = srgb_to_linear(color_adjust_pixels(linear_to_srgb(drgb), d["adjust"]))
         a = col[:, 3] * c[3] * d.get("alpha", 1.0) * inside
         if mvals is not None:
             a = a * mvals[:, d.get("maskChannel", 0) % 4]
@@ -779,6 +789,36 @@ def load_image(path, max_size):
     return img
 
 
+def level_values(x, levels):
+    """(n, 4) mask values after Poiyomi 11's mask levels (toon_params.rgba_levels, None = neutral)."""
+    if not levels:
+        return x
+    from toon_params import apply_levels
+    steps = np.linspace(0, 1, 1025)
+    out = np.array(x, dtype=np.float32)
+    for c, lv in enumerate(levels):
+        if lv:
+            table = np.array([apply_levels(v, lv) for v in steps], np.float32)
+            out[:, c] = np.interp(out[:, c], steps, table)
+    return out
+
+
+def alpha_map_values(m, am):
+    """(n,) values of the alpha map from its (n, 4) samples, before strength and offset."""
+    m = level_values(m, am.get("levels"))
+    ch = am.get("channels") or [1, 0, 0, 0]
+    blends = {0: lambda a, b: b, 1: np.subtract, 2: np.multiply, 3: lambda a, b: a / np.maximum(b, 1e-4),
+              4: np.minimum, 5: np.maximum, 6: lambda a, b: (a + b) / 2, 7: np.add}  # as toon_params.MASK_BLENDS
+    a = m[:, 0] * ch[0]
+    for c in (1, 2, 3):
+        if ch[c]:
+            a = a + (blends[am.get("channel_blend", 2)](a, m[:, c]) - a) * ch[c]
+    if am.get("range"):
+        lo, hi = am["range"]
+        a = np.clip((a - lo) / max(hi - lo, 1e-4), 0, 1)
+    return np.power(np.clip(a, 0, None), am["gamma"]) if am.get("gamma") else a
+
+
 def alpha_pixels(px, w, h, s, mask=None):
     """Poiyomi alpha map and alpha mod applied to the alpha channel of px (n, 4), row 0 at the bottom.
     mask: (mh, mw, 4) array of the alpha map or None."""
@@ -787,7 +827,8 @@ def alpha_pixels(px, w, h, s, mask=None):
     if am and mask is not None:
         ys, xs = np.divmod(np.arange(w * h), w)
         st = am.get("st") or (1, 1, 0, 0)
-        m = sample(mask, (xs + 0.5) / w * st[0] + st[2], (ys + 0.5) / h * st[1] + st[3])[:, 0]
+        m = sample(mask, (xs + 0.5) / w * st[0] + st[2], (ys + 0.5) / h * st[1] + st[3])
+        m = alpha_map_values(m, am)
         m = np.clip(m * am.get("scale", 1.0) + am.get("offset", 0.0), 0, 1)
         if am.get("invert"):
             m = 1 - m
@@ -826,16 +867,68 @@ def bake_decals(img, s, max_tex):
     m = load_image(s.get("decal_mask"), max_tex)
     w, h = img.size
     px = image_array(img).reshape(-1, 4)
-    px = bake_decal_pixels(px, w, h, layers, image_array(m) if m is not None else None, s.get("decal_mask_st") or (1, 1, 0, 0))
+    px = bake_decal_pixels(px, w, h, layers, image_array(m) if m is not None else None, s.get("decal_mask_st") or (1, 1, 0, 0),
+                           s.get("decal_mask_levels"))
     img.pixels.foreach_set(px.ravel())
     img.update()
     log("decals baked:", img.name, len(layers))
 
 
+# OKLab (Björn Ottosson, public domain): linear sRGB → cone response → lightness and two colour axes
+_OK_LMS = np.array([[0.4122214708, 0.5363325363, 0.0514459929], [0.2119034982, 0.6806995451, 0.1073969566],
+                    [0.0883024619, 0.2817188376, 0.6299787005]])
+_OK_LAB = np.array([[0.2104542553, 0.7936177850, -0.0040720468], [1.9779984951, -2.4285922050, 0.4505937099],
+                    [0.0259040371, 0.7827717662, -0.8086757660]])
+_OK_LMS_INV, _OK_LAB_INV = np.linalg.inv(_OK_LMS), np.linalg.inv(_OK_LAB)
+
+
+def to_oklab(lin):
+    return np.cbrt(np.asarray(lin, np.float64) @ _OK_LMS.T) @ _OK_LAB.T
+
+
+def from_oklab(lab):
+    return (lab @ _OK_LAB_INV.T) ** 3 @ _OK_LMS_INV.T
+
+
+def chromatize(lin, amount):
+    """Poiyomi 10+ "Chromatize" on (n, 3) linear colours: OKLab chroma × (1 + amount), amount a number or (n,). Lightness
+    and hue stay; colours that would leave the displayable range get the largest chroma that still fits."""
+    lab = to_oklab(lin)
+    want = np.maximum(1.0 + np.broadcast_to(np.asarray(amount, np.float64), (len(lab),)), 0.0)
+
+    def scaled(k):
+        return from_oklab(lab * np.stack([np.ones_like(k), k, k], axis=1))
+    out = scaled(want)
+    bad = ((out < -1e-4) | (out > 1 + 1e-4)).any(axis=1) & (want > 1)
+    if bad.any():
+        lo, hi = np.ones_like(want), want.copy()
+        for _ in range(12):
+            mid = (lo + hi) / 2
+            c = scaled(mid)
+            fits = ((c >= -1e-4) & (c <= 1 + 1e-4)).all(axis=1)
+            lo, hi = np.where(fits, mid, lo), np.where(fits, hi, mid)
+        out = np.where(bad[:, None], scaled(lo), out)
+    return np.clip(out, 0, 1).astype(np.float32)
+
+
+def tint_pixels(lin, tint):
+    """Poiyomi 10+ "Tint" on (n, 3) linear colours: lightness stays, the hue becomes the tint's, the chroma is scaled by the
+    tint's saturation; tint = sRGB colour and strength."""
+    t = srgb_to_linear(np.clip(np.array([tint[:3]], np.float32), 0, 1))
+    hue = to_oklab(t)[0, 1:]
+    top, length = float(t.max()), float(np.hypot(*hue))
+    saturation = 1 - float(t.min()) / top if top > 1e-4 else 0.0
+    lab = to_oklab(lin)
+    chroma = np.hypot(lab[:, 1], lab[:, 2]) * saturation
+    direction = hue / length if length > 1e-6 else np.zeros(2)
+    out = np.clip(from_oklab(np.column_stack([lab[:, 0], chroma * direction[0], chroma * direction[1]])), 0, 1)
+    return (lin + (out - lin) * min(float(tint[3]), 1.0)).astype(np.float32)
+
+
 def color_adjust_pixels(rgb, adj, mask=None):
     """Poiyomi "Color Adjust" on (n, 3) sRGB values, computed in linear space like the shader:
-    gamma, saturation (towards luma 0.3/0.59/0.11), brightness (× (1 + b), clamped). mask: (n, 4) RGBA of
-    _MainColorAdjustTexture (G brightness, B saturation, A gamma) or None."""
+    gamma, saturation (towards luma 0.3/0.59/0.11), chromatize, tint, brightness (× (1 + b), clamped). mask: (n, 4) RGBA
+    of _MainColorAdjustTexture (R chromatize, G brightness, B saturation, A gamma) or None."""
     lin = srgb_to_linear(np.clip(rgb, 0.0, 1.0))
     ones = np.ones(len(lin), dtype=lin.dtype)
     mg, mb, ma = (ones, ones, ones) if mask is None else (mask[:, 1], mask[:, 2], mask[:, 3])
@@ -846,6 +939,10 @@ def color_adjust_pixels(rgb, adj, mask=None):
     if sat:
         luma = (lin @ np.array([0.3, 0.59, 0.11], dtype=lin.dtype))[:, None]
         lin = lin + (luma - lin) * (-sat * mb)[:, None]
+    if adj.get("chromatize"):
+        lin = chromatize(np.clip(lin, 0, 1), float(adj["chromatize"]) * (1.0 if mask is None else mask[:, 0]))
+    if adj.get("tint"):
+        lin = tint_pixels(np.clip(lin, 0, 1), adj["tint"])
     br = float(adj.get("brightness", 0.0))
     if br:
         lin = np.clip(lin + (lin * (1 + br) - lin) * mg[:, None], 0.0, 1.0)
@@ -868,7 +965,7 @@ def load_mask_pixels(path, size):
         bpy.data.images.remove(m)
 
 
-def hue_rotate(img, amount, tint, max_size, adjust=None, adjust_mask=None):
+def hue_rotate(img, amount, tint, max_size, adjust=None, adjust_mask=None, mask_levels=None):
     """Rotate hue (HSV), multiply with colour and apply Poiyomi's colour adjustment; shrinks to max_size."""
     if max_size and max(img.size) > max_size:
         f = max_size / max(img.size)
@@ -883,7 +980,8 @@ def hue_rotate(img, amount, tint, max_size, adjust=None, adjust_mask=None):
         rgb = hsv_rotate(rgb, amount)
     rgb = rgb * np.array(tint[:3], dtype=np.float32)
     if adjust:
-        rgb = color_adjust_pixels(rgb, adjust, load_mask_pixels(adjust_mask, img.size))
+        m = load_mask_pixels(adjust_mask, img.size)
+        rgb = color_adjust_pixels(rgb, adjust, m if m is None else level_values(m, mask_levels))
         log("colour adjusted:", img.name, adjust)
     px[:, :3] = np.clip(rgb, 0, 1)
     img.pixels.foreach_set(px.ravel())
@@ -902,10 +1000,12 @@ def build_material(name, s, max_tex, viewer=False):
         img = bpy.data.images.load(path, check_existing=False)
         img.name = name
         if viewer:
-            hue_rotate(img, 0, [1, 1, 1, 1], max_tex)  # only shrink; the viewer applies hue and colour
+            # only shrink; the viewer applies hue and colour, but no chromatize or tint
+            hue_rotate(img, 0, [1, 1, 1, 1], max_tex, baked_only(s.get("color_adjust")), s.get("color_adjust_mask"),
+                       s.get("color_adjust_mask_levels"))
         else:
             hue_rotate(img, s.get("hue_shift", 0), s.get("color", [1, 1, 1, 1]), max_tex,
-                       s.get("color_adjust"), s.get("color_adjust_mask"))
+                       s.get("color_adjust"), s.get("color_adjust_mask"), s.get("color_adjust_mask_levels"))
         if visible_decals(s):
             bake_decals(img, s, max_tex)
         if s.get("cutout"):
