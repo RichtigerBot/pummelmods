@@ -37,11 +37,11 @@ Keine gemeinsame DLL, alles über Reflection. Jede Mod läuft auch ohne das Men�
 
 **Einstellungen** erscheinen automatisch: alle Einträge der BepInEx-Config jedes Plugins, nach Abschnitten.
 Schalter, Zahlen (mit `AcceptableValueRange` als Balken), Aufzählungen, `AcceptableValueList`, Tasten.
-Texte werden nur angezeigt. Tags in `ConfigDescription`:
+Texte lassen sich nur in der Config-Datei ändern; das Menü nennt am Seitenende ihre Namen, nie die Werte (es könnte ein Token sein). Tags in `ConfigDescription`:
 
 - `"ModMenu.Label=Anzeigename"`: Name im Menü statt des Config-Schlüssels; sprachabhängig `"ModMenu.Label.de=…"`, `"ModMenu.Label.en=…"`.
 - `"ModMenu.Detail.en=…"` / `"ModMenu.Detail.de=…"`: Beschreibung je Sprache (sonst der Config-Text).
-- `"ModMenu.Section.de=…"` / `"ModMenu.Section.en=…"`: Name des Abschnitts (an einem Eintrag des Abschnitts).
+- `"ModMenu.Section.de=…"` / `"ModMenu.Section.en=…"`: Name des Abschnitts. Einträge ohne Tag bleiben im Abschnitt des vorigen Eintrags; gleiche Namen werden zu einem Abschnitt.
 - `"ModMenu.Hide"`: Eintrag nicht zeigen.
 
 **Aktionen und Anzeigen**: öffentliche Methode `IEnumerable ModMenuItems()` in der Plugin-Klasse (Instanz oder statisch).
@@ -67,6 +67,10 @@ Jedes Element ist ein `IDictionary<string, object>`:
 Type api = Type.GetType("ModMenue.Api, ModMenue");          // null, wenn das Menü fehlt
 api?.GetMethod("Open").Invoke(null, new object[] { "meine.guid" }); // Menü auf meiner Seite öffnen
 api?.GetMethod("Toast").Invoke(null, new object[] { "Text", 3f }); // Hinweis oben im Bild
+// mit Name, Farbe und Symbol der Mod; Art "ok", "warn" oder null (ab 0.2.0):
+api?.GetMethod("Notify")?.Invoke(null, new object[] { "meine.guid", "Text", "ok", 3f });
+// Karte mit Knöpfen ("+" = grün, "-" = rot), jeden Frame aufrufen, solange sie sichtbar sein soll (ab 0.2.0):
+api?.GetMethod("Card")?.Invoke(null, new object[] { "id", "meine.guid", "Titel", "Text", null, new[] { "+Ja", "-Nein" }, (Action<int>)(i => { }) });
 // außerdem: Close(), IsOpen, Language ("de"/"en")
 ```
 

@@ -32,12 +32,48 @@ namespace ModMenue
         /// <summary>Language of the menu, "de" or "en". Other mods can use it for their entries.</summary>
         public static string Language => Plugin.CurrentLanguage();
 
-        /// <summary>Short hint at the top of the screen, in the menu's style.</summary>
+        /// <summary>
+        /// Notification at the top of the screen with name, colour and icon of the mod. <paramref name="kind"/>:
+        /// "ok" (tick), "warn" (warning sign), anything else = the mod's own icon. The same text again only extends the time.
+        /// </summary>
+        public static void Notify(string pluginGuid, string text, string kind, float seconds)
+        {
+            try
+            {
+                Toasts.Show(pluginGuid, text, kind, seconds);
+            }
+            catch (Exception e)
+            {
+                Plugin.Log.LogError("Api.Notify: " + e);
+            }
+        }
+
+        /// <summary>
+        /// Card with title, text and buttons for questions and longer hints. Call it in every frame in which it should be
+        /// visible; without a call it disappears by itself. <paramref name="id"/> names the card within the mod, buttons may
+        /// start with "+" (green) or "-" (red), <paramref name="pressed"/> gets the index of the clicked one.
+        /// The mod makes the mouse pointer visible and handles its own keys. False if the card could not be shown.
+        /// </summary>
+        public static bool Card(string id, string pluginGuid, string title, string text, string kind, string[] buttons, Action<int> pressed)
+        {
+            try
+            {
+                Toasts.Card(id, pluginGuid, title, text, kind, buttons, pressed);
+                return true;
+            }
+            catch (Exception e)
+            {
+                Plugin.LogOnce("card:" + e.GetType().Name + e.Message, "Api.Card: " + e);
+                return false;
+            }
+        }
+
+        /// <summary>Like <see cref="Notify"/> without a mod: neutral tile, info icon.</summary>
         public static void Toast(string text, float seconds)
         {
             try
             {
-                Toasts.Show(text, seconds);
+                Toasts.Show(null, text, null, seconds);
             }
             catch (Exception e)
             {

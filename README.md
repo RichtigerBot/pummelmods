@@ -38,11 +38,11 @@ No shared DLL, everything via reflection. Every mod also runs without the menu.
 
 **Settings** appear automatically: all entries of every plugin's BepInEx config, by section.
 Toggles, numbers (with `AcceptableValueRange` as a bar), enums, `AcceptableValueList`, keys.
-Texts are only shown. Tags in `ConfigDescription`:
+Texts can only be changed in the config file; the menu lists their names at the end of the page, never their values (it may be a token). Tags in `ConfigDescription`:
 
 - `"ModMenu.Label=Display name"`: name in the menu instead of the config key; per language `"ModMenu.Label.de=…"`, `"ModMenu.Label.en=…"`.
 - `"ModMenu.Detail.en=…"` / `"ModMenu.Detail.de=…"`: description per language (otherwise the config text).
-- `"ModMenu.Section.de=…"` / `"ModMenu.Section.en=…"`: name of the section (on one entry of the section).
+- `"ModMenu.Section.de=…"` / `"ModMenu.Section.en=…"`: name of the section. Entries without it stay in the section of the entry before; equal names are merged into one section.
 - `"ModMenu.Hide"`: do not show the entry.
 
 **Actions and displays**: public method `IEnumerable ModMenuItems()` in the plugin class (instance or static).
@@ -68,6 +68,10 @@ Every element is an `IDictionary<string, object>`:
 Type api = Type.GetType("ModMenue.Api, ModMenue");                // null if the menu is missing
 api?.GetMethod("Open").Invoke(null, new object[] { "my.guid" });  // open the menu on my page
 api?.GetMethod("Toast").Invoke(null, new object[] { "Text", 3f }); // hint at the top of the screen
+// with name, colour and icon of the mod; kind "ok", "warn" or null (from 0.2.0):
+api?.GetMethod("Notify")?.Invoke(null, new object[] { "my.guid", "Text", "ok", 3f });
+// card with buttons ("+" = green, "-" = red), call every frame while it should be visible (from 0.2.0):
+api?.GetMethod("Card")?.Invoke(null, new object[] { "id", "my.guid", "Title", "Text", null, new[] { "+Yes", "-No" }, (Action<int>)(i => { }) });
 // also: Close(), IsOpen, Language ("de"/"en")
 ```
 

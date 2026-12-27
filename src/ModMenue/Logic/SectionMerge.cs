@@ -6,9 +6,12 @@ namespace ModMenue.Logic
     /// <summary>
     /// Tidies the sections of a page: merges sections with the same name (the first position wins) and
     /// leaves out the heading when the page has only one section (the page title already says it all).
+    /// "Debug" goes to the end.
     /// </summary>
     public static class SectionMerge
     {
+        public static bool IsDebug(string section) => section.IndexOf("debug", StringComparison.OrdinalIgnoreCase) >= 0;
+
         /// <param name="headerTitle">Title if the row is a heading, otherwise null.</param>
         public static List<T> Apply<T>(IList<T> rows, Func<T, string> headerTitle)
         {
@@ -33,6 +36,12 @@ namespace ModMenue.Logic
                     loose.Add(row);
                 else
                     blocks[current].Rows.Add(row);
+            }
+
+            foreach (string debug in order.FindAll(IsDebug))
+            {
+                order.Remove(debug);
+                order.Add(debug);
             }
 
             var result = new List<T>(loose);

@@ -10,6 +10,7 @@ using ModMenue.Logic;
 
 namespace ModMenue
 {
+    /// <summary>Text = only in the config file, never becomes a row.</summary>
     internal enum RowKind { Header, Info, Button, Toggle, Choice, Number, Key, Text }
 
     /// <summary>One row in the menu, whether from a config or reported by a mod.</summary>
@@ -64,6 +65,7 @@ namespace ModMenue
         public string Guid;
         public IconKind Icon;
         public string Title;
+        public string Version;
         public UnityEngine.Color Color;
         public readonly List<Row> Rows = new List<Row>();
     }
@@ -97,7 +99,9 @@ namespace ModMenue
                 {
                     Guid = info.Metadata.GUID,
                     Title = NameFormat.PluginTitle(info.Metadata.Name),
+                    Version = info.Metadata.Version?.ToString(),
                     Icon = Icons.ForPlugin(info.Metadata.GUID),
+                    Color = Style.ColorOf(info.Metadata.GUID),
                 };
                 AddItems(page, info.Instance);
                 AddConfig(page, info.Instance.Config);
@@ -106,7 +110,6 @@ namespace ModMenue
                 page.Rows.AddRange(merged);
                 if (page.Rows.Count == 0)
                     continue;
-                page.Color = Style.PageColors[pages.Count % Style.PageColors.Length];
                 pages.Add(page);
             }
             MarkConflicts(pages);
@@ -220,21 +223,35 @@ namespace ModMenue
                 if (e != null && !HasTag(e, HideTag))
                     entries.Add(e);
             }
-            // sections in order of first appearance, "Debug" last
-            var sections = entries.Select(e => e.Definition.Section).Distinct().ToList();
-            sections = sections.Where(s => !IsDebug(s)).Concat(sections.Where(IsDebug)).ToList();
-            foreach (string section in sections)
+            // Texts can only be changed in the file. Only their names are listed at the end: no value, it may be a token.
+            List<string> fileOnly = entries.Where(e => KindOf(e) == RowKind.Text).Select(LabelOf).ToList();
+            entries.RemoveAll(e => KindOf(e) == RowKind.Text);
+            // sections in order of first appearance, SectionMerge moves "Debug" to the end
+            foreach (string section in entries.Select(e => e.Definition.Section).Distinct().ToList())
             {
-                string title = entries.Where(x => x.Definition.Section == section)
-                    .Select(x => Lang.FromTags(x.Description?.Tags, "Section", _lang)).FirstOrDefault(t => t != null)
-                    ?? NameFormat.Humanize(section);
-                page.Rows.Add(new Row { Kind = RowKind.Header, Label = () => title });
-                foreach (ConfigEntryBase e in entries.Where(x => x.Definition.Section == section))
+                List<ConfigEntryBase> own = entries.Where(x => x.Definition.Section == section).ToList();
+                string title = own.Select(SectionOf).FirstOrDefault(t => t != null) ?? NameFormat.Humanize(section);
+                // an entry may name its own section; without a tag it stays in that of the entry before it
+                string current = null;
+                foreach (ConfigEntryBase e in own)
+                {
+                    string wanted = SectionOf(e) ?? current ?? title;
+                    if (wanted != current)
+                    {
+                        current = wanted;
+                        page.Rows.Add(new Row { Kind = RowKind.Header, Label = () => wanted });
+                    }
                     page.Rows.Add(FromEntry(e, page.Guid));
+                }
             }
+            if (fileOnly.Count == 0)
+                return;
+            string head = Lang.T("FileOnlyTitle", _lang), names = string.Join(", ", fileOnly);
+            page.Rows.Add(new Row { Kind = RowKind.Header, Label = () => head });
+            page.Rows.Add(new Row { Kind = RowKind.Info, Label = () => names });
         }
 
-        private static bool IsDebug(string section) => section.IndexOf("debug", StringComparison.OrdinalIgnoreCase) >= 0;
+        private static string SectionOf(ConfigEntryBase e) => Lang.FromTags(e.Description?.Tags, "Section", _lang);
 
         private static bool HasTag(ConfigEntryBase e, string tag)
         {
@@ -248,6 +265,20 @@ namespace ModMenue
         private static string DetailOf(ConfigEntryBase e) =>
             Lang.FromTags(e.Description?.Tags, "Detail", _lang) ?? e.Description?.Description;
 
+        private static RowKind KindOf(ConfigEntryBase e)
+        {
+            Type t = e.SettingType;
+            if (t == typeof(bool))
+                return RowKind.Toggle;
+            if (t == typeof(KeyboardShortcut))
+                return RowKind.Key;
+            if (t.IsEnum && !t.IsDefined(typeof(FlagsAttribute), false))
+                return RowKind.Choice;
+            if (e.Description?.AcceptableValues is AcceptableValueBase a && ListValues(a) is Array list && list.Length > 0)
+                return RowKind.Choice;
+            return IsNumber(t) ? RowKind.Number : RowKind.Text;
+        }
+
         private static Row FromEntry(ConfigEntryBase e, string guid)
         {
             string label = LabelOf(e);
@@ -257,27 +288,25 @@ namespace ModMenue
                 Label = () => label,
                 Detail = DetailOf(e),
                 Entry = e,
+                Kind = KindOf(e),
             };
             Type t = e.SettingType;
             AcceptableValueBase acceptable = e.Description?.AcceptableValues;
 
-            if (t == typeof(bool))
+            if (row.Kind == RowKind.Toggle)
             {
-                row.Kind = RowKind.Toggle;
                 row.On = () => (bool)e.BoxedValue;
                 row.Activate = () => e.BoxedValue = !(bool)e.BoxedValue;
                 row.Adjust = _ => row.Activate();
             }
-            else if (t == typeof(KeyboardShortcut))
+            else if (row.Kind == RowKind.Key)
             {
-                row.Kind = RowKind.Key;
                 row.Value = () => KeyText((KeyboardShortcut)e.BoxedValue);
                 // Activate: capture a key (done by the view)
             }
-            else if (t.IsEnum && !t.IsDefined(typeof(FlagsAttribute), false))
+            else if (row.Kind == RowKind.Choice && t.IsEnum)
             {
                 Array values = Enum.GetValues(t);
-                row.Kind = RowKind.Choice;
                 row.Value = () => NameFormat.Humanize(e.BoxedValue.ToString());
                 row.Adjust = dir =>
                 {
@@ -286,9 +315,9 @@ namespace ModMenue
                 };
                 row.Activate = () => row.Adjust(1);
             }
-            else if (acceptable != null && ListValues(acceptable) is Array list && list.Length > 0)
+            else if (row.Kind == RowKind.Choice)
             {
-                row.Kind = RowKind.Choice;
+                Array list = ListValues(acceptable);
                 row.Value = () => Convert.ToString(e.BoxedValue, System.Globalization.CultureInfo.InvariantCulture);
                 row.Adjust = dir =>
                 {
@@ -297,7 +326,7 @@ namespace ModMenue
                 };
                 row.Activate = () => row.Adjust(1);
             }
-            else if (IsNumber(t))
+            else
             {
                 bool isInt = t != typeof(float) && t != typeof(double) && t != typeof(decimal);
                 double? min = null, max = null;
@@ -306,7 +335,6 @@ namespace ModMenue
                     min = ToDouble(Prop(acceptable, "MinValue"));
                     max = ToDouble(Prop(acceptable, "MaxValue"));
                 }
-                row.Kind = RowKind.Number;
                 row.Value = () => NameFormat.Number(ToDouble(e.BoxedValue) ?? 0, isInt);
                 row.Fraction = () => NumberStep.Fraction(ToDouble(e.BoxedValue) ?? 0, min, max);
                 row.Adjust = dir =>
@@ -314,18 +342,6 @@ namespace ModMenue
                     double v = NumberStep.Apply(ToDouble(e.BoxedValue) ?? 0, dir, min, max, isInt);
                     e.BoxedValue = Convert.ChangeType(v, t, System.Globalization.CultureInfo.InvariantCulture);
                 };
-            }
-            else
-            {
-                row.Kind = RowKind.Text;
-                row.Value = () =>
-                {
-                    string s = Convert.ToString(e.BoxedValue, System.Globalization.CultureInfo.InvariantCulture) ?? "";
-                    if (s.Length == 0)
-                        return Lang.T("Empty", _lang);
-                    return s.Length > 28 ? s.Substring(0, 26) + "…" : s;
-                };
-                row.Detail = (row.Detail ?? "") + "\n" + Lang.T("FileOnly", _lang);
             }
             return row;
         }
