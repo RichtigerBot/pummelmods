@@ -2,8 +2,8 @@ Pummel Party Mods - all mods in one package
 ===========================================
 
 Install / update
-  Windows: double-click PummelMods-Installieren.bat
-  Linux:   run ./pummelmods-installieren.sh in a terminal
+  Windows: double-click PummelMods-Install.bat
+  Linux:   run ./pummelmods-install.sh in a terminal
 
 The installer finds the game, asks which mods you want and copies them into the game together with BepInEx.
 Your settings (BepInEx/config) and avatars stay. Run it again = update. Pummel Party must be closed.
@@ -20,7 +20,7 @@ The mods
 Linux (Steam with Proton): in Steam, Pummel Party > Properties > Launch options:
   WINEDLLOVERRIDES="winhttp=n,b" %command%
 
-Uninstall: Avatar Skins has its own uninstaller (AvatarSkins-Deinstallieren.bat in the Avatar Skins folder).
+Uninstall: Avatar Skins has its own uninstaller (AvatarSkins-Uninstall.bat in the Avatar Skins folder).
 Other mods: delete the folder BepInEx\plugins\<Mod> in the game folder.
 
 Unofficial fan mods, not affiliated with Rebuilt Games. No game files, no avatar models included.

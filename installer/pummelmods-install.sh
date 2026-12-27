@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Pummel Party mods: installer / updater for Linux (Steam with Proton). Same steps as PummelMods-Installieren.bat:
+# Pummel Party mods: installer / updater for Linux (Steam with Proton). Same steps as PummelMods-Install.bat:
 # find the game, choose mods, take the packages next to this file or the newest GitHub release (sha256 checked),
 # copy them into the game folder. Configs and avatars stay untouched. Running it again = update.
 # Test hooks: PM_GAME_DIR, PM_SELECT ("1,3" / "alle"), PM_INVITE ("-" = skip), PM_OFFLINE=1, PM_NO_WAIT=1.

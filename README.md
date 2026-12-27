@@ -20,7 +20,7 @@ Unofficial fan mods for [Pummel Party](https://store.steampowered.com/app/880940
 | [**Host Tools**](host-tools/) | Tools for the host: end a stuck minigame (formerly Minigame Skip), consolation items and gifts (items, keys, trophies) as house rules, extra saves with backups, chest diagnostics, look around while spectating. |
 | [**Mod Menu**](mod-menue/) | One menu (F4 / hold Select) for the settings, actions and notifications of all mods, in the style of the game. English and German. |
 
-**Install all mods at once:** download the latest `PummelMods` bundle from the [releases page](../../releases) and run `PummelMods-Installieren.bat` (Windows) or `pummelmods-installieren.sh` (Linux).
+**Install all mods at once:** download the latest `PummelMods` bundle from the [releases page](../../releases) and run `PummelMods-Install.bat` (Windows) or `pummelmods-install.sh` (Linux).
 
 > Not affiliated with or endorsed by Rebuilt Games. The mods contain no game files and no avatar models.
 

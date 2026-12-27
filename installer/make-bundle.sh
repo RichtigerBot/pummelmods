@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds the bundle with all mods and the installers:
-#   dist/PummelMods-<date>.zip   (unpack, double-click PummelMods-Installieren.bat / run pummelmods-installieren.sh)
+#   dist/PummelMods-<date>.zip   (unpack, double-click PummelMods-Install.bat / run pummelmods-install.sh)
 #   dist/<Mod>-PummelParty-<version>.zip  one package per mod, same layout as a GitHub release asset
 # BepInEx is taken from an existing BepInEx 5 installation (default: your own game folder).
 # Never contains avatar models, logs or configs.
@@ -60,16 +60,16 @@ AVS_ZIP="${PM_AVS_ZIP:-$("$GT/avatar-skins/package/make-package.sh" "$SRC" | tai
 cp "$AVS_ZIP" "$DIST/"
 (cd "$B" && unzip -q "$AVS_ZIP")
 # its own installer/uninstaller are replaced by the shared one here (the uninstaller stays useful)
-rm -f "$B"/AvatarSkins-PummelParty-*/AvatarSkins-Installieren.bat
+rm -f "$B"/AvatarSkins-PummelParty-*/AvatarSkins-Install.bat
 echo "  $(basename "$AVS_ZIP" .zip)"
 
 # Installers and readme
-crlf "$HERE/PummelMods-Installieren.bat" "$B/PummelMods-Installieren.bat"
-cp "$HERE/pummelmods-installieren.sh" "$B/"; chmod +x "$B/pummelmods-installieren.sh"
+crlf "$HERE/PummelMods-Install.bat" "$B/PummelMods-Install.bat"
+cp "$HERE/pummelmods-install.sh" "$B/"; chmod +x "$B/pummelmods-install.sh"
 crlf "$HERE/LIESMICH.txt" "$B/LIESMICH.txt"
 crlf "$HERE/README.txt" "$B/README.txt"
-crlf "$HERE/PummelMods-Installieren.bat" "$DIST/PummelMods-Installieren.bat"
-cp "$HERE/pummelmods-installieren.sh" "$DIST/"
+crlf "$HERE/PummelMods-Install.bat" "$DIST/PummelMods-Install.bat"
+cp "$HERE/pummelmods-install.sh" "$DIST/"
 
 # Checks: no avatars, logs or configs; every package has the expected layout
 if find "$B" \( -iname '*.vrm' -o -iname '*.glb' -o -iname '*.fbx' -o -name '*.log' -o -name '*.cfg' \) | grep -q .; then
