@@ -31,13 +31,13 @@
 > Unofficial fan mod. Not affiliated with or endorsed by Rebuilt Games. Contains no game files and no avatar models. Only use and share avatars you own and whose licence allows it.
 
 ## Installation (players)
-**Windows:** download `AvatarSkins-Installieren.bat` from the latest release and double-click it. It finds the game, installs BepInEx, the mod and the converter (`<game>/AvatarSkins-Converter`), and asks for the group's invite code (optional). Running it again updates everything.
+**Windows:** download `AvatarSkins-Install.bat` from the latest release and double-click it. It finds the game, installs BepInEx, the mod and the converter (`<game>/AvatarSkins-Converter`), and asks for the group's invite code (optional). Running it again updates everything.
 
 **Manual / Linux / Steam Deck:** download the ZIP from the releases and follow `INSTRUCTIONS.txt` inside (German: `ANLEITUNG.txt`). In short: copy the contents of `Into-the-game-folder` next to `PummelParty.exe`; on Linux/Steam Deck add the launch option `WINEDLLOVERRIDES="winhttp=n,b" %command%`.
 
 **Updates:** at game start the mod looks for a newer release on GitHub and asks (*Download*, *Later*, *Skip this version*). The download is checked against the release's SHA-256 and installed at the next game start by a small preloader patcher (`BepInEx/patchers/AvatarSkins`), because the running plugin cannot be replaced. Only the plugin and patcher files are updated. Off: `[Update] Check = false`.
 
-**Uninstall:** Windows: double-click `AvatarSkins-Deinstallieren.bat` (in the ZIP and on the release page). It removes the mod, the converter, the config and the cache, asks before deleting your own avatar files, and removes BepInEx only if no other mod still uses it. By hand: delete `BepInEx/plugins/AvatarSkins`, `BepInEx/patchers/AvatarSkins`, `AvatarSkins-Converter` and `BepInEx/config/avatarskins.pummelparty.cfg`; see `INSTRUCTIONS.txt` for removing BepInEx.
+**Uninstall:** Windows: double-click `AvatarSkins-Uninstall.bat` (in the ZIP and on the release page). It removes the mod, the converter, the config and the cache, asks before deleting your own avatar files, and removes BepInEx only if no other mod still uses it. By hand: delete `BepInEx/plugins/AvatarSkins`, `BepInEx/patchers/AvatarSkins`, `AvatarSkins-Converter` and `BepInEx/config/avatarskins.pummelparty.cfg`; see `INSTRUCTIONS.txt` for removing BepInEx.
 
 ## How it works
 - Avatar files live in `BepInEx/data/avatar-skins/`. Your own avatar: `OwnAvatar = Split.vrm` in the config (independent of your player name). For other players a file `<PlayerName>.vrm` applies to that player automatically; alternatively use `Assignment`.
