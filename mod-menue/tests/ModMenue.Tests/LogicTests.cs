@@ -292,70 +292,86 @@ namespace ModMenue.Tests
         private static byte A(ShapeArt s, int x, int y) => s.Rgba[(y * s.Width + x) * 4 + 3];
         private static byte R(ShapeArt s, int x, int y) => s.Rgba[(y * s.Width + x) * 4];
 
-        [Fact]
-        public void BoxCentreLightAndOpaque()
-        {
-            var s = ShapeArt.RoundedBox();
-            Assert.Equal(255, A(s, 48, 48));
-            Assert.True(R(s, 48, 48) > 200);
-        }
-
-        [Fact]
-        public void BoxOutlineDark()
-        {
-            var s = ShapeArt.RoundedBox();
-            // left edge: the area starts at pad 11, the outline 5 px outside of it
-            Assert.Equal(255, A(s, 8, 48));
-            Assert.True(R(s, 8, 48) < 60);
-        }
-
-        [Fact]
-        public void BoxCornersEmptyAndBorderFits()
-        {
-            var s = ShapeArt.RoundedBox();
-            Assert.Equal(0, A(s, 0, 95));
-            Assert.True(s.Border > 20 && s.Border < 48);
-        }
-
         [Theory]
-        [InlineData(true)]
-        [InlineData(false)]
-        public void OutlineAndShadowAreNotCutOff(bool shadow)
+        [InlineData(1)]
+        [InlineData(2)]
+        public void FrameHasOpeningsForIconAndText(int scale)
         {
-            // nothing may be drawn at the texture edge, otherwise the corners look jagged and uneven
-            var s = ShapeArt.RoundedBox(64, 16f, 4f, shadow, 2);
-            for (int i = 0; i < s.Width; i++)
-            {
-                Assert.Equal(0, A(s, i, 0));
-                Assert.Equal(0, A(s, i, s.Height - 1));
-                Assert.Equal(0, A(s, 0, i));
-                Assert.Equal(0, A(s, s.Width - 1, i));
-            }
-            Assert.True(s.Border < s.Width / 2f);
+            var s = ShapeArt.Frame(200, 80, 80f, 5f, 30f, false, scale);
+            Assert.Equal(200 * scale, s.Width);
+            Assert.Equal(255, A(s, 2 * scale, 40 * scale));    // left edge
+            Assert.Equal(0, A(s, 40 * scale, 40 * scale));     // icon
+            Assert.Equal(255, A(s, 82 * scale, 40 * scale));   // bar between icon and text
+            Assert.Equal(0, A(s, 130 * scale, 40 * scale));    // text
+            Assert.Equal(255, A(s, 10 * scale, 72 * scale));   // white corner top left of the icon
+            Assert.Equal(0, A(s, 197 * scale, 3 * scale));     // cut corner bottom right
         }
 
         [Fact]
-        public void CircleWithShadowFits()
+        public void FrameStretchesOnlyInTheTextArea()
         {
-            var d = ShapeArt.Disc();
-            for (int i = 0; i < d.Width; i++)
-                Assert.Equal(0, A(d, i, 0));
+            var s = ShapeArt.Frame(140, 78, 78f, 5f, 26f, false, 2);
+            Assert.True(s.Left >= 2 * 83 && s.Left + s.Right < s.Width);
+            Assert.True(s.Top + s.Bottom < s.Height);
+            // all rows and columns in the stretched middle are the same
+            int x0 = (int)s.Left, x1 = s.Width - (int)s.Right - 1, y0 = (int)s.Bottom, y1 = s.Height - (int)s.Top - 1;
+            for (int x = 0; x < s.Width; x++)
+                Assert.Equal(A(s, x, y0), A(s, x, y1));
+            for (int y = 0; y < s.Height; y++)
+                Assert.Equal(A(s, x0, y), A(s, x1, y));
         }
 
         [Fact]
-        public void TrianglePointsRight()
+        public void PlateStaysInsideTheFrame()
         {
-            var t = ShapeArt.Triangle();
-            Assert.True(A(t, 20, 24) > 200);
+            var frame = ShapeArt.Frame(200, 80, 80f, 5f, 30f, false, 1);
+            var plate = ShapeArt.Plate(200, 80, 30f, 1);
+            for (int x = 0; x < 200; x++)
+                for (int y = 0; y < 80; y++)
+                {
+                    bool outside = x < 1 || y < 1 || x > 198 || y > 78 || x - 170 + (30 - y) > 32;
+                    if (outside)
+                        Assert.Equal(0, A(plate, x, y));
+                }
+            Assert.Equal(255, A(plate, 130, 40));
+            Assert.Equal(0, A(frame, 130, 40));
+        }
+
+        [Fact]
+        public void BorderIsHollowAndEven()
+        {
+            var s = ShapeArt.Border(2.5f, 4);
+            int m = s.Width / 2;
+            Assert.Equal(0, A(s, m, m));
+            Assert.Equal(255, A(s, 6, m));
+            Assert.Equal(A(s, 6, m), A(s, s.Width - 7, m));
+            Assert.Equal(A(s, m, 6), A(s, m, s.Height - 7));
+            Assert.True(s.Left + s.Right < s.Width);
+        }
+
+        [Fact]
+        public void ArrowPointsRightWithDarkInside()
+        {
+            var t = ShapeArt.Arrow(48, 1);
+            Assert.True(A(t, 18, 24) > 150 && R(t, 18, 24) < 90);
+            Assert.True(R(t, 8, 24) > 200);
             Assert.Equal(0, A(t, 44, 6));
         }
 
         [Fact]
-        public void CircleIsRound()
+        public void SurfacesFillTheWholeTexture()
         {
-            var d = ShapeArt.Disc();
-            Assert.Equal(255, A(d, 32, 32));
-            Assert.Equal(0, A(d, 1, 62));
+            var f = ShapeArt.Facets(64, 12, 5);
+            var shades = new System.Collections.Generic.HashSet<byte>();
+            for (int i = 0; i < 64 * 64; i++)
+            {
+                Assert.Equal(255, f.Rgba[i * 4 + 3]);
+                shades.Add(f.Rgba[i * 4]);
+            }
+            Assert.True(shades.Count > 5);
+            var p = ShapeArt.Triangles(64, 96);
+            Assert.Equal(128, p.Width);
+            Assert.NotEqual(A(p, 4, 48), A(p, 60, 4));
         }
     }
 }
@@ -408,7 +424,7 @@ namespace ModMenue.Tests
                 for (int i = 0; i < 128 * 128; i++)
                     if (art.Rgba[i * 4 + 3] == 255 && art.Rgba[i * 4] > 200)
                         filled++;
-                Assert.True(filled > 1500, k + ": too little area (" + filled + ")");
+                Assert.True(filled > 2500, k + ": too little area (" + filled + ")");
                 Assert.Equal(0, art.Rgba[3]); // bottom left corner empty
             }
         }
@@ -418,16 +434,6 @@ namespace ModMenue.Tests
         {
             Assert.Equal(IconKind.Crown, Icons.ForPlugin("hosttools.pummelparty"));
             Assert.Equal(IconKind.Star, Icons.ForPlugin("irgendwas"));
-        }
-
-        [Fact]
-        public void FinerRenderingKeepsTheShape()
-        {
-            var a = ShapeArt.RoundedBox(64, 16f, 4f, false, 1);
-            var b = ShapeArt.RoundedBox(64, 16f, 4f, false, 4);
-            Assert.Equal(256, b.Width);
-            Assert.Equal(a.Border * 4, b.Border, 0);
-            Assert.Equal(a.Rgba[(32 * 64 + 32) * 4 + 3], b.Rgba[(128 * 256 + 128) * 4 + 3]);
         }
     }
 }
@@ -449,6 +455,13 @@ namespace ModMenue.Tests
         public void SingleSectionWithoutHeading()
         {
             Assert.Equal(new[] { "x", "y" }, SectionMerge.Apply(new[] { "#Bedienung", "x", "y" }, H));
+        }
+
+        [Fact]
+        public void DebugAtTheEnd()
+        {
+            var rows = new[] { "#Debug", "d1", "#Avatar", "a1", "#debug", "d2" };
+            Assert.Equal(new[] { "#Avatar", "a1", "#Debug", "d1", "d2" }, SectionMerge.Apply(rows, H));
         }
 
         [Fact]

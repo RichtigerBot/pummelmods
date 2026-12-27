@@ -7,75 +7,101 @@ using UnityEngine;
 
 namespace ModMenue
 {
-    /// <summary>Colours, graphics and font: opaque, strong, thick dark outline, the game's font.</summary>
+    /// <summary>Colours, graphics and font like the game's menus: dark transparent areas, white and grey lines, coloured icon tiles.</summary>
     internal static class Style
     {
-        public static readonly Color Ink = Hex(0x1c172b);
-        public static readonly Color Window = Hex(0x2b2140);
-        public static readonly Color Row = Hex(0x45376e);
-        public static readonly Color RowBlocked = Hex(0x2f2649);
-        public static readonly Color Selected = Hex(0xffd23f);
-        public static readonly Color Text = Color.white;
-        public static readonly Color TextDim = Hex(0xb9b0d6);
-        public static readonly Color TextBlocked = Hex(0x8a82a8);
-        public static readonly Color On = Hex(0x3fd16b);
-        public static readonly Color Off = Hex(0xe5484d);
-        public static readonly Color Field = Hex(0x1f1830);
-        public static readonly Color KeyCap = Hex(0xf4f1ff);
-        public static readonly Color Warn = Hex(0xff8a1f);
-        public static readonly Color Description = Hex(0x382b58);
+        public static readonly Color Line = Color.white;
+        public static readonly Color LineDim = Hex(0x767472);
+        public static readonly Color Bar = Hex(0x141312, 0.93f);
+        public static readonly Color Panel = Hex(0x12100f, 0.80f);
+        public static readonly Color Field = Hex(0x0c0b0a, 0.88f);
+        public static readonly Color FieldSelected = Hex(0x3a3836, 0.95f);
+        public static readonly Color Text = Hex(0xf0efee);
+        public static readonly Color TextDim = Hex(0xb5b2b0);
+        public static readonly Color TextBlocked = Hex(0x807d7b);
+        // the coloured buttons at the bottom of the lobby
+        public static readonly Color On = Hex(0x7ed63a);
+        public static readonly Color Off = Hex(0xe0592f);
+        public static readonly Color Warn = Hex(0xf2a33c);
 
-        public static readonly Color[] PageColors =
+        // tiles of the main menu
+        private static readonly Color Blue = Hex(0x3466b0), Green = Hex(0x2f9d6e), Grey = Hex(0x565554), Teal = Hex(0x47aaa4),
+            Orange = Hex(0xd98f3f), Purple = Hex(0x7a55b5);
+        private static readonly Color[] Others = { Purple, Teal, Grey };
+
+        /// <summary>Tile colour of a mod; the same in the menu and in notifications.</summary>
+        public static Color ColorOf(string guid)
         {
-            Hex(0xff8a1f), Hex(0x2fa8ff), Hex(0xff4f9a), Hex(0x3fd16b), Hex(0x9b5cff), Hex(0x22c7b8),
-        };
+            switch (guid)
+            {
+                case "hosttools.pummelparty": return Orange;
+                case "avatarskins.pummelparty": return Blue;
+                case "gametracking.pummelparty": return Green;
+                case "gametracking.mapshot": return Teal;
+                case MyPluginInfo.PLUGIN_GUID: return Grey;
+            }
+            int sum = 0;
+            foreach (char c in guid ?? "")
+                sum += c;
+            return Others[sum % Others.Length];
+        }
 
-        public static Sprite Box, BoxFlat, Disc, Triangle;
+        /// <summary>Size of the page buttons; their frame is drawn for exactly this size (with nicks in the edge).</summary>
+        public const int TabW = 370, TabH = 78, TabTile = 80;
+        public const int NoteTile = 78;
+        private const float FrameLine = 5f, TabCut = 34f, NoteCut = 26f;
+
+        public static Sprite TabFrame, TabPlate, NoteFrame, NotePlate, Thin, Thick, Arrow, Facets, Triangles;
         public static TMP_FontAsset Font;
-        /// <summary>Font with outline: material of the game title (like "View Map"), otherwise our own with a thin outline.</summary>
-        public static Material Outlined;
+        /// <summary>Font with the hard drop shadow of the game's menu texts (its own material), otherwise our own.</summary>
+        public static Material Shadowed;
         public static bool FontFromGame;
         private static readonly Dictionary<IconKind, Sprite> IconSprites = new Dictionary<IconKind, Sprite>();
 
         // render graphics finer than shown (sharp edges also at 1440p/4K), mipmaps for small resolutions
-        private const int Fine = 4;
+        private const int Fine = 2;
 
         public static Sprite Icon(IconKind kind)
         {
             if (!IconSprites.TryGetValue(kind, out Sprite sp) || sp == null)
-                IconSprites[kind] = sp = MakeSprite(ShapeArt.Icon(kind, 2), false, 2);
+                IconSprites[kind] = sp = MakeSprite(ShapeArt.Icon(kind), 1);
             return sp;
         }
 
         public static void Ensure()
         {
-            if (Box == null)
+            if (Thin == null)
             {
-                Box = MakeSprite(ShapeArt.RoundedBox(96, 22f, 5f, true, Fine), true, Fine);
-                BoxFlat = MakeSprite(ShapeArt.RoundedBox(64, 16f, 4f, false, Fine), true, Fine);
-                Disc = MakeSprite(ShapeArt.Disc(64, 5f, Fine), false, Fine);
-                Triangle = MakeSprite(ShapeArt.Triangle(48, 4f, Fine), false, Fine);
+                TabFrame = MakeSprite(ShapeArt.Frame(TabW, TabH, TabTile, FrameLine, TabCut, true, Fine), Fine, sliced: false);
+                TabPlate = MakeSprite(ShapeArt.Plate(TabW, TabH, TabCut, Fine), Fine, sliced: false);
+                NoteFrame = MakeSprite(ShapeArt.Frame(140, 78, NoteTile, FrameLine, NoteCut, false, Fine), Fine);
+                NotePlate = MakeSprite(ShapeArt.Plate(80, 78, NoteCut, Fine), Fine);
+                Thin = MakeSprite(ShapeArt.Border(2.5f, 4), 4);
+                Thick = MakeSprite(ShapeArt.Border(4.5f, 4), 4);
+                Arrow = MakeSprite(ShapeArt.Arrow(48, Fine), Fine);
+                Facets = MakeSprite(ShapeArt.Facets(128, 26, 5), 1);
+                Triangles = MakeSprite(ShapeArt.Triangles(64, 96), 1, repeat: true);
             }
             if (Font == null || !FontFromGame)
                 FindFont();
         }
 
-        public static Color Darker(Color c, float f) => new Color(c.r * f, c.g * f, c.b * f, 1f);
+        public static Color Darker(Color c, float f) => new Color(c.r * f, c.g * f, c.b * f, c.a);
 
-        private static Sprite MakeSprite(ShapeArt art, bool sliced, int scale)
+        private static Sprite MakeSprite(ShapeArt art, int scale, bool sliced = true, bool repeat = false)
         {
             var tex = new Texture2D(art.Width, art.Height, TextureFormat.RGBA32, true)
             {
                 filterMode = FilterMode.Trilinear,
                 anisoLevel = 1,
-                wrapMode = TextureWrapMode.Clamp,
+                wrapMode = repeat ? TextureWrapMode.Repeat : TextureWrapMode.Clamp,
                 hideFlags = HideFlags.HideAndDontSave,
             };
             tex.SetPixelData(art.Rgba, 0); // only level 0; Apply creates the mipmaps (LoadRawTextureData needs all levels)
             tex.Apply(true, true);
-            float b = sliced ? art.Border : 0f;
+            Vector4 border = sliced ? new Vector4(art.Left, art.Bottom, art.Right, art.Top) : Vector4.zero;
             var sprite = Sprite.Create(tex, new Rect(0, 0, art.Width, art.Height), new Vector2(0.5f, 0.5f), 100f * scale, 0,
-                SpriteMeshType.FullRect, new Vector4(b, b, b, b));
+                SpriteMeshType.FullRect, border);
             sprite.hideFlags = HideFlags.HideAndDontSave;
             return sprite;
         }
@@ -120,34 +146,31 @@ namespace ModMenue
             FontFromGame = found != null;
             if (found == null)
                 found = TMP_Settings.defaultFontAsset;
-            if (found == null || (found == Font && Outlined != null))
+            if (found == null || (found == Font && Shadowed != null))
                 return;
             Font = found;
             if (titleMaterial != null)
             {
-                Outlined = titleMaterial; // like the game's titles, do not change (shared)
-                Plugin.Log.LogInfo($"Font: {found.name}, outline material {titleMaterial.name} from the game");
+                Shadowed = titleMaterial; // shared with the game, never changed
+                Plugin.Log.LogInfo($"Font: {found.name}, material {titleMaterial.name} from the game");
                 return;
             }
-            Outlined = new Material(found.material) { hideFlags = HideFlags.HideAndDontSave };
+            Shadowed = new Material(found.material) { hideFlags = HideFlags.HideAndDontSave };
             try
             {
-                // keep the outline thin: too wide and it eats the letters (then the font looks black)
-                Outlined.EnableKeyword(ShaderUtilities.Keyword_Outline);
-                Outlined.SetFloat(ShaderUtilities.ID_OutlineWidth, 0.12f);
-                Outlined.SetColor(ShaderUtilities.ID_OutlineColor, Ink);
-                Outlined.EnableKeyword(ShaderUtilities.Keyword_Underlay);
-                Outlined.SetColor(ShaderUtilities.ID_UnderlayColor, new Color(0f, 0f, 0f, 0.6f));
-                Outlined.SetFloat(ShaderUtilities.ID_UnderlayOffsetY, -0.6f);
-                Outlined.SetFloat(ShaderUtilities.ID_UnderlaySoftness, 0.2f);
+                Shadowed.EnableKeyword(ShaderUtilities.Keyword_Underlay);
+                Shadowed.SetColor(ShaderUtilities.ID_UnderlayColor, new Color(0f, 0f, 0f, 0.7f));
+                Shadowed.SetFloat(ShaderUtilities.ID_UnderlayOffsetX, 0.6f);
+                Shadowed.SetFloat(ShaderUtilities.ID_UnderlayOffsetY, -0.6f);
             }
             catch (Exception e)
             {
-                Plugin.LogOnce("font2", "Font outline: " + e.Message);
+                Plugin.LogOnce("font2", "Font shadow: " + e.Message);
             }
             Plugin.Log.LogInfo($"Font: {found.name} (from the game: {FontFromGame})");
         }
 
-        private static Color Hex(int rgb) => new Color(((rgb >> 16) & 255) / 255f, ((rgb >> 8) & 255) / 255f, (rgb & 255) / 255f, 1f);
+        private static Color Hex(int rgb, float a = 1f) =>
+            new Color(((rgb >> 16) & 255) / 255f, ((rgb >> 8) & 255) / 255f, (rgb & 255) / 255f, a);
     }
 }

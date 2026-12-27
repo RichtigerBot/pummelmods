@@ -4,7 +4,7 @@
     <TargetFramework>net472</TargetFramework>
     <AssemblyName>ModMenue</AssemblyName>
     <RootNamespace>ModMenue</RootNamespace>
-    <Version>0.1.0</Version>
+    <Version>0.2.1</Version>
     <BepInExPluginGuid>modmenue.pummelparty</BepInExPluginGuid>
     <BepInExPluginName>Mod Menu (Pummel Party)</BepInExPluginName>
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>

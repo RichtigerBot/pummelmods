@@ -3,21 +3,20 @@ using System;
 namespace ModMenue.Logic
 {
     /// <summary>
-    /// Graphics in the game's comic style, procedural (no files): white area with a slight gradient, thick dark
-    /// outline, soft drop shadow. Unity tints the area with the element's colour; the outline stays
-    /// dark. RGBA32, row 0 = bottom (like Unity textures).
+    /// Graphics in the style of the game's menus, computed (no files): white frames with cut corners, square borders,
+    /// low-poly tiles, a triangle pattern and flat icons with a drop shadow. Everything is white or grey, Unity tints it
+    /// with the element's colour. RGBA32, row 0 = bottom (like Unity textures).
     /// </summary>
     public sealed class ShapeArt
     {
-        public static readonly byte[] OutlineRgb = { 0x1c, 0x17, 0x2b };
-        /// <summary>Shadow offset downwards (design pixels).</summary>
-        public const float ShadowOffset = 4f;
-
         public int Width { get; }
         public int Height { get; }
         public byte[] Rgba { get; }
-        /// <summary>Border for 9-slice (left, bottom, right, top) in pixels; 0 for shapes that do not stretch.</summary>
-        public float Border { get; private set; }
+        /// <summary>Border for 9-slice in pixels (left, bottom, right, top); all 0 for shapes that do not stretch.</summary>
+        public float Left { get; private set; }
+        public float Bottom { get; private set; }
+        public float Right { get; private set; }
+        public float Top { get; private set; }
 
         private ShapeArt(int w, int h)
         {
@@ -26,109 +25,205 @@ namespace ModMenue.Logic
             Rgba = new byte[w * h * 4];
         }
 
+        // ---------- the main menu's button frame ----------
+
+        /// <summary>Cut corners of <see cref="Frame"/> and <see cref="Plate"/> (design pixels).</summary>
+        private const float SmallCut = 5f, TileCut = 17f;
+
         /// <summary>
-        /// Rounded rectangle for 9-slice (fields, buttons, windows). <paramref name="scale"/> renders finer
-        /// (all sizes times scale); in Unity pixelsPerUnit is multiplied by scale as well, so the size stays the same.
+        /// White frame like the buttons of the main menu: square icon area on the left, text area on the right, large cut
+        /// bottom right. <paramref name="notches"/> adds the small nicks in the edge; only for a fixed size, they would stretch.
         /// </summary>
-        public static ShapeArt RoundedBox(int size = 96, float radius = 22f, float outline = 5f, bool shadow = true, int scale = 1)
+        public static ShapeArt Frame(int w, int h, float tile, float line, float cut, bool notches, int scale)
         {
-            // border big enough for outline and shadow to fit (otherwise the corners get cut off outside)
-            float pad = outline + (shadow ? ShadowOffset + 2f : 1.5f);
-            float half = size / 2f - pad;
-            float r = Math.Min(radius, half);
-            int n = size * scale;
-            var art = new ShapeArt(n, n);
-            art.Render(Scaled((x, y) => BoxDistance(x - size / 2f, y - size / 2f, half, half, r), scale), outline * scale, shadow, n, scale);
-            art.Border = (float)Math.Ceiling(pad + r + 2f) * scale;
+            var outer = Outline(w, h, cut, notches);
+            var icon = new[]
+            {
+                (line, line), (line, h - line - TileCut), (line + TileCut, h - line), (tile, h - line), (tile, line),
+            };
+            // the diagonal of the opening runs parallel to the outer one, one line width further in
+            float c = cut + line * 0.4142f - line;
+            var text = new[]
+            {
+                (tile + line, line), (tile + line, h - line), (w - line, h - line), (w - line, line + c), (w - line - c, line),
+            };
+            var art = new ShapeArt(w * scale, h * scale);
+            art.Fill(scale, (x, y) => Math.Max(PolygonDistance(outer, x, y),
+                -Math.Min(PolygonDistance(icon, x, y), PolygonDistance(text, x, y))));
+            art.SetBorder(scale, tile + line + 2f, line + cut + 2f, line + cut + 2f, line + TileCut + 2f);
             return art;
         }
 
-        /// <summary>Filled circle with outline (knob of a switch).</summary>
-        public static ShapeArt Disc(int size = 64, float outline = 5f, int scale = 1)
+        /// <summary>The area behind a <see cref="Frame"/>, slightly smaller so that nothing shows outside of it.</summary>
+        public static ShapeArt Plate(int w, int h, float cut, int scale)
         {
-            float rad = size / 2f - outline - ShadowOffset - 1.5f;
-            int n = size * scale;
-            var art = new ShapeArt(n, n);
-            art.Render(Scaled((x, y) => (float)Math.Sqrt(Sq(x - size / 2f) + Sq(y - size / 2f)) - rad, scale), outline * scale, true, n, scale);
+            var outer = Outline(w, h, cut, false);
+            var art = new ShapeArt(w * scale, h * scale);
+            art.Fill(scale, (x, y) => PolygonDistance(outer, x, y) + 1.5f);
+            art.SetBorder(scale, SmallCut + 3f, cut + 3f, cut + 3f, SmallCut + 3f);
             return art;
         }
 
-        /// <summary>Triangle, tip to the right (arrows for ← →, selection marker).</summary>
-        public static ShapeArt Triangle(int size = 48, float outline = 4f, int scale = 1)
+        private static (float, float)[] Outline(float w, float h, float cut, bool notches)
+        {
+            const float s = SmallCut;
+            if (!notches)
+                return new[] { (0f, s), (0f, h - s), (s, h), (w - s, h), (w, h - s), (w, cut), (w - cut, 0f), (s, 0f) };
+            float top = w * 0.5f, bottom = w - cut - 12f;
+            return new[]
+            {
+                (0f, s), (0f, h - s), (s, h), (top - 5f, h), (top, h - 3f), (top + 4f, h), (w - s, h), (w, h - s),
+                (w, h * 0.72f), (w - 2.5f, h * 0.62f), (w, h * 0.55f), (w, cut), (w - cut, 0f),
+                (bottom + 4f, 0f), (bottom, 2.5f), (bottom - 6f, 0f), (s, 0f),
+            };
+        }
+
+        // ---------- lobby and pause menu ----------
+
+        /// <summary>Square, hollow border like the fields of the lobby (thin) and the buttons of the pause menu (thick).</summary>
+        public static ShapeArt Border(float line, int scale)
+        {
+            int size = (int)Math.Ceiling(line) * 2 + 6;
+            var art = new ShapeArt(size * scale, size * scale);
+            float half = size / 2f;
+            // half a design pixel of space, so the outer edge is smooth as well
+            art.Fill(scale, (x, y) =>
+            {
+                float d = BoxDistance(x - half, y - half, half - 0.5f, half - 0.5f, 0f);
+                return Math.Max(d, -(d + line));
+            });
+            art.SetBorder(scale, line + 1.5f, line + 1.5f, line + 1.5f, line + 1.5f);
+            return art;
+        }
+
+        /// <summary>Arrow to the right like in the lobby: light outline, dark inside.</summary>
+        public static ShapeArt Arrow(int size, int scale)
         {
             float s = size / 48f;
-            var pts = new[] { (15f * s, 11f * s), (36f * s, 24f * s), (15f * s, 37f * s) };
-            int n = size * scale;
-            var art = new ShapeArt(n, n);
-            art.Render(Scaled((x, y) => PolygonDistance(pts, x, y) - 2.5f * s, scale), outline * scale, false, n, scale);
+            var pts = new[] { (7f * s, 7f * s), (7f * s, 41f * s), (43f * s, 24f * s) };
+            var art = new ShapeArt(size * scale, size * scale);
+            for (int iy = 0; iy < art.Height; iy++)
+                for (int ix = 0; ix < art.Width; ix++)
+                {
+                    float d = PolygonDistance(pts, (ix + 0.5f) / scale, (iy + 0.5f) / scale) * scale;
+                    float all = Coverage(d), inside = Coverage(d + 4.5f * s * scale);
+                    if (all <= 0f)
+                        continue;
+                    float white = 1f - 0.78f * inside;
+                    art.Set(ix, iy, white, all * (1f - 0.25f * inside));
+                }
             return art;
         }
 
-        /// <summary>Icon (design on 128×128, y up), white with dark outline and shadow.</summary>
+        // ---------- surfaces ----------
+
+        /// <summary>Low-poly surface of the icon tiles: irregular cells in slightly different shades.</summary>
+        public static ShapeArt Facets(int size, int cells, int seed)
+        {
+            var rnd = new Random(seed);
+            var px = new float[cells];
+            var py = new float[cells];
+            var shade = new float[cells];
+            for (int i = 0; i < cells; i++)
+            {
+                px[i] = (float)rnd.NextDouble() * size;
+                py[i] = (float)rnd.NextDouble() * size;
+                shade[i] = 0.80f + 0.16f * (float)rnd.NextDouble();
+            }
+            var art = new ShapeArt(size, size);
+            for (int y = 0; y < size; y++)
+                for (int x = 0; x < size; x++)
+                {
+                    float d1 = float.MaxValue, d2 = float.MaxValue;
+                    int c1 = 0, c2 = 0;
+                    for (int i = 0; i < cells; i++)
+                    {
+                        float d = Sq(x + 0.5f - px[i]) + Sq(y + 0.5f - py[i]);
+                        if (d < d1)
+                        {
+                            d2 = d1;
+                            c2 = c1;
+                            d1 = d;
+                            c1 = i;
+                        }
+                        else if (d < d2)
+                        {
+                            d2 = d;
+                            c2 = i;
+                        }
+                    }
+                    // blend over one pixel at the edge between two cells
+                    float edge = Clamp01(((float)Math.Sqrt(d2) - (float)Math.Sqrt(d1)) * 0.5f + 0.5f);
+                    float light = shade[c1] * edge + shade[c2] * (1f - edge);
+                    art.Set(x, y, light * (0.94f + 0.10f * y / size), 1f);
+                }
+            return art;
+        }
+
+        /// <summary>
+        /// Repeating background pattern of the pause menu: columns of triangles pointing right, every second one moved by half.
+        /// Only opacity differs; the element's colour gives the strength.
+        /// </summary>
+        public static ShapeArt Triangles(int column, int height)
+        {
+            var art = new ShapeArt(column * 2, height);
+            for (int y = 0; y < height; y++)
+                for (int x = 0; x < column * 2; x++)
+                {
+                    bool second = x >= column;
+                    float fx = (x % column + 0.5f) / column;
+                    float fy = (y + 0.5f + (second ? height / 2f : 0f)) % height / height;
+                    // tip at the right in the middle: height of the triangle shrinks to the right
+                    float inside = Coverage((Math.Abs(fy - 0.5f) - 0.5f * (1f - fx)) * height * 0.8f);
+                    art.Set(x, y, 1f, (second ? 0.15f : 0.35f) + (second ? 0.45f : 0.65f) * inside);
+                }
+            return art;
+        }
+
+        // ---------- icons ----------
+
+        /// <summary>Icon (design on 128×128, y up): white silhouette with the game's hard shadow to the bottom right.</summary>
         public static ShapeArt Icon(IconKind kind, int scale = 1)
         {
             const int size = 128;
-            int n = size * scale;
-            var art = new ShapeArt(n, n);
-            art.Render(Scaled(Icons.Get(kind), scale), 7f * scale, true, n, scale);
+            Func<float, float, float> sdf = Icons.Get(kind);
+            var art = new ShapeArt(size * scale, size * scale);
+            for (int iy = 0; iy < art.Height; iy++)
+                for (int ix = 0; ix < art.Width; ix++)
+                {
+                    float x = (ix + 0.5f) / scale, y = (iy + 0.5f) / scale;
+                    float fill = Coverage(sdf(x, y) * scale);
+                    float shadow = 0.45f * Clamp01(0.5f - sdf(x - 4f, y + 4f) * 0.6f);
+                    float a = fill + shadow * (1f - fill);
+                    if (a > 0f)
+                        art.Set(ix, iy, fill / a, a);
+                }
             return art;
         }
 
-        private static Func<float, float, float> Scaled(Func<float, float, float> sdf, int scale) =>
-            scale == 1 ? sdf : (x, y) => sdf(x / scale, y / scale) * scale;
+        // ---------- helpers ----------
 
-        private void Render(Func<float, float, float> sdf, float outline, bool shadow, float gradientHeight, int scale = 1)
+        private void Fill(int scale, Func<float, float, float> sdf)
         {
             for (int iy = 0; iy < Height; iy++)
-            {
                 for (int ix = 0; ix < Width; ix++)
-                {
-                    float x = ix + 0.5f, y = iy + 0.5f;
-                    float d = sdf(x, y);
-                    float fillA = Coverage(d, 0f);
-                    float lineA = Coverage(d, outline) - fillA; // ring around the outside of the area
-                    if (lineA < 0f) lineA = 0f;
-                    float shadowA = 0f;
-                    if (shadow)
-                    {
-                        // shadow = the same shape including the outline, only moved down: same corner radius
-                        float ds = sdf(x, y + ShadowOffset * scale);
-                        shadowA = 0.5f * Coverage(ds, outline);
-                    }
-
-                    // gradient: light at the top, a bit darker at the bottom
-                    float t = y / gradientHeight;
-                    float shade = 0.84f + 0.16f * Clamp01(t);
-                    // light gloss stripe just below the top edge
-                    float rim = SmoothStep(-6f * scale, -1f * scale, d) * Clamp01((t - 0.55f) * 3f);
-                    shade = Math.Min(1f, shade + 0.1f * rim);
-
-                    // layers: shadow (black) < outline (dark) < area (grey → gets tinted)
-                    float r = 0f, g = 0f, b = 0f, a = shadowA;
-                    Over(ref r, ref g, ref b, ref a, OutlineRgb[0] / 255f, OutlineRgb[1] / 255f, OutlineRgb[2] / 255f, lineA + fillA);
-                    Over(ref r, ref g, ref b, ref a, shade, shade, shade, fillA);
-                    int i = (iy * Width + ix) * 4;
-                    if (a > 0f)
-                    {
-                        Rgba[i] = ToByte(r / a);
-                        Rgba[i + 1] = ToByte(g / a);
-                        Rgba[i + 2] = ToByte(b / a);
-                        Rgba[i + 3] = ToByte(a);
-                    }
-                }
-            }
+                    // colour stays white everywhere: mipmaps then have no dark fringe
+                    Set(ix, iy, 1f, Coverage(sdf((ix + 0.5f) / scale, (iy + 0.5f) / scale) * scale));
         }
 
-        // premultiplied mixing, divide by a at the end
-        private static void Over(ref float r, ref float g, ref float b, ref float a, float sr, float sg, float sb, float sa)
+        private void SetBorder(int scale, float left, float bottom, float right, float top)
         {
-            if (sa <= 0f)
-                return;
-            if (sa > 1f) sa = 1f;
-            r = sr * sa + r * (1f - sa);
-            g = sg * sa + g * (1f - sa);
-            b = sb * sa + b * (1f - sa);
-            a = sa + a * (1f - sa);
+            Left = (float)Math.Ceiling(left) * scale;
+            Bottom = (float)Math.Ceiling(bottom) * scale;
+            Right = (float)Math.Ceiling(right) * scale;
+            Top = (float)Math.Ceiling(top) * scale;
+        }
+
+        private void Set(int x, int y, float grey, float alpha)
+        {
+            int i = (y * Width + x) * 4;
+            Rgba[i] = Rgba[i + 1] = Rgba[i + 2] = ToByte(grey);
+            Rgba[i + 3] = ToByte(alpha);
         }
 
         public static float BoxDistance(float px, float py, float hx, float hy, float r)
@@ -157,13 +252,8 @@ namespace ModMenue.Logic
             return inside ? -dist : dist;
         }
 
-        private static float Coverage(float d, float radius) => Clamp01(radius - d + 0.5f);
+        private static float Coverage(float d) => Clamp01(0.5f - d);
         private static float Sq(float v) => v * v;
-        private static float SmoothStep(float e0, float e1, float x)
-        {
-            float t = Clamp01((x - e0) / (e1 - e0));
-            return t * t * (3f - 2f * t);
-        }
         private static float Clamp01(float v) => v < 0f ? 0f : v > 1f ? 1f : v;
         private static byte ToByte(float v) => (byte)Math.Round(Clamp01(v) * 255f);
     }
