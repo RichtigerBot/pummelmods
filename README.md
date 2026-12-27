@@ -16,9 +16,9 @@ Unofficial fan mods for [Pummel Party](https://store.steampowered.com/app/880940
 
 | Mod | Description |
 |---|---|
-| [**Avatar Skins**](avatar-skins/) | Players appear as their own VRM avatars (visual only), shared via Steam with host approval. Includes a converter for VRChat avatars. English and German. |
-| [**Host Tools**](host-tools/) | Tools for the host: end a stuck minigame (formerly Minigame Skip), consolation items house rule, extra saves with backups, chest diagnostics, look around while spectating. |
-| [**Mod Menu**](mod-menue/) | One menu (F4 / hold Select) for the settings and actions of all mods. English and German. |
+| [**Avatar Skins**](avatar-skins/) | Players appear as their own VRM avatars (visual only), shared via Steam with host approval. Expressions menu and emote wheel. Includes a converter for VRChat avatars. English and German. |
+| [**Host Tools**](host-tools/) | Tools for the host: end a stuck minigame (formerly Minigame Skip), consolation items and gifts (items, keys, trophies) as house rules, extra saves with backups, chest diagnostics, look around while spectating. |
+| [**Mod Menu**](mod-menue/) | One menu (F4 / hold Select) for the settings, actions and notifications of all mods, in the style of the game. English and German. |
 
 **Install all mods at once:** download the latest `PummelMods` bundle from the [releases page](../../releases) and run `PummelMods-Installieren.bat` (Windows) or `pummelmods-installieren.sh` (Linux).
 
