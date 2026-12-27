@@ -8,7 +8,7 @@ namespace AvatarSkins
     /// far below the scene on its own layer with its own light; a camera renders only that layer into a texture drawn left
     /// of the radial. Drag with the mouse to turn the view, wheel = zoom at the pointer, right drag = move,
     /// double click = whole avatar again. Expression changes reach the clone like the own avatar
-    /// (ExpressionMenu.ApplyOwn applies to every driver of the file). Numbers: Logic/ShowcaseMath.cs.
+    /// (ExpressionMenu.ApplyOwn applies to your own drivers of the file). Numbers: Logic/ShowcaseMath.cs.
     /// </summary>
     [DefaultExecutionOrder(10000)] // after the avatar drivers moved the clone
     internal sealed class AvatarShowcase : MonoBehaviour

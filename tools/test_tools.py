@@ -2792,6 +2792,25 @@ class ConverterCheckTests(unittest.TestCase):
                 "m_RemovedGameObjects": [ref(445979976004858733), {"fileID": 5, "guid": "a" * 32}], "m_RemovedComponents": []}}
         self.assertEqual(pr.instance_overrides(inst, "f" * 32).removed, {445979976004858733})
 
+    def test_parts_switched_off_in_the_avatar_instance(self):
+        # task 033, Xilo: the scene switches spare clothes off via prefab overrides; the menu must switch them on again
+        import project_config as pc
+        from avatar_spec import mesh_active
+        pr = pc.Project.__new__(pc.Project)
+        pr.idx = {}
+        ref = lambda i: {"fileID": i, "guid": "f" * 32, "type": 3}  # noqa: E731
+        sweater, pants = pc.object_file_id("Clothing- Sweater"), pc.object_file_id("Clothing- Pants")
+        mods = [{"target": ref(sweater), "propertyPath": "m_IsActive", "value": "0"},
+                {"target": ref(pants), "propertyPath": "m_IsActive", "value": "1"},
+                {"target": ref(pc.renderer_file_id("Hat")), "propertyPath": "m_Enabled", "value": 0}]
+        ov = pr.instance_overrides({"m_SourcePrefab": ref(100100000), "m_Modification": {"m_Modifications": mods}}, "f" * 32)
+        self.assertIs(ov.active[sweater], False)
+        self.assertIs(ov.active[pants], True)
+        self.assertIs(ov.enabled[pc.renderer_file_id("Hat")], False)
+        scene = {"parents": [], "off": ["Clothing- Sweater"], "disabled": False}
+        self.assertFalse(mesh_active({}, "Clothing- Sweater", scene=scene))                                   # idle: off
+        self.assertTrue(mesh_active({("Clothing- Sweater", "m_IsActive"): 1.0}, "Clothing- Sweater", scene=scene))  # menu: on
+
     def test_suffix_from_the_material_tag(self):
         from avatar_spec import tagged_suffix
         from unity_assets import Material
@@ -2838,6 +2857,144 @@ class ConverterCheckTests(unittest.TestCase):
         self.assertEqual(tiled(im, (2, 2, 0, 0), (4, 4)).tobytes(), bytes([10, 20] * 2 + [30, 40] * 2) * 2)
         self.assertEqual(tiled(im, (1, 1, 0.5, 0), (2, 2)).tobytes(), bytes([20, 10, 40, 30]))
         self.assertEqual(tiled(im, (1, -1, 0, 0), (2, 2)).tobytes(), bytes([30, 40, 10, 20]))
+
+
+class Poiyomi11Tests(unittest.TestCase):
+    """Poiyomi 10 and 11 (Toon and Pro): new and renamed material values."""
+
+    TEX = staticmethod({"g": "/p/a.png", "m": "/p/m.png"}.get)
+
+    @staticmethod
+    def blender():
+        import types
+        for mod in ("bpy", "bmesh"):
+            sys.modules.setdefault(mod, types.ModuleType(mod))
+        import blender_export
+        return blender_export
+
+    def props(self, floats, colors=None, textures=None):
+        from toon_params import Props
+        return Props(floats, colors or {}, textures or {}, None, self.TEX)
+
+    def test_rim_blur_replaces_sharpness(self):
+        from toon_params import rims
+        old = {"_EnableRimLighting": 1, "_RimWidth": 0.8, "_RimSharpness": 0.25}
+        # upgraded by Poiyomi: blur = edge (0.79) - sharpness; the old sharpness may still be in the file
+        new = {**old, "_RimLinear": 0, "_RimBlur": 0.54, "_RimSharpness": 0.9}
+        self.assertEqual(rims(self.props(old)), rims(self.props(new)))
+        self.assertEqual(rims(self.props({**new, "_RimWidth": 0})), [])  # width 0 = off
+        self.assertEqual(rims(self.props({**old, "_RimBlur": 0.1}))[0]["sharpness"], 0.25)  # 9.3 has a blur for another style
+
+    def test_mask_levels(self):
+        from toon_params import MASK_PREFIX, apply_levels, mask, mask_levels, mask_pixels
+        neutral = {"_AMLInputMin": (0,) * 4, "_AMLInputMax": (1,) * 4, "_AMLMidpoint": (0.5,) * 4, "_AMLOutputMin": (0,) * 4,
+                   "_AMLOutputMax": (1,) * 4, "_AMLNormalize": (0,) * 4}
+        self.assertEqual(mask(self.props({}, neutral, {"_A": "m"}), "_A", "_AInvert", "_AGlobalMask"), "/p/m.png")
+        colors = {**neutral, "_AMLInputMin": (0.5, 0, 0, 0), "_AMLOutputMax": (0.5, 1, 1, 1)}
+        spec = json.loads(mask(self.props({}, colors, {"_A": "m"}), "_A", "_AInvert", "_AGlobalMask")[len(MASK_PREFIX):])
+        self.assertEqual(spec["levels"], [0.5, 1.0, 0.5, 0.0, 0.5])
+        self.assertEqual(list(mask_pixels(spec, bytes([0, 255]), None, 2)), [0, 128])
+        self.assertEqual(list(mask_pixels({**spec, "invert": True}, bytes([0, 255]), None, 2)), [128, 0])  # output range stays
+        # normalised: the range counts between the darkest and brightest value of the texture
+        p = self.props({}, {**neutral, "_AMLNormalize": (1,) * 4, "_AMLBoundsMin": (0.2,) * 4, "_AMLBoundsMax": (0.6,) * 4})
+        self.assertEqual(mask_levels(p, "_A", 0), [0.2, 0.6, 0.5, 0.0, 1.0])
+        self.assertAlmostEqual(apply_levels(0.25, [0, 1, 0.25, 0, 1]), 0.5)  # the midpoint becomes 0.5
+
+    def test_global_mask_levels(self):
+        from toon_params import MASK_PREFIX, mask, mask_pixels
+        p = self.props({"_AGlobalMask": 1}, {"_GlobalMaskTexture0MLInvert": (1, 0, 0, 0)}, {"_A": "m", "_GlobalMaskTexture0": "g"})
+        spec = json.loads(mask(p, "_A", "_AInvert", "_AGlobalMask")[len(MASK_PREFIX):])
+        self.assertEqual(list(mask_pixels(spec, bytes([255, 255]), bytes([255, 0]), 2)), [0, 255])
+
+    def test_rgba_mask_levels_and_vertex_colours(self):
+        import io
+        from PIL import Image
+        from toon_params import MASK_PREFIX, rgb_mask
+        from vrm_patch import encode_image
+        f = {"_RGBMaskEnabled": 1}
+        c = {"_RGBMaskMLInvert": (0, 1, 0, 0), "_RGBMaskVertexMask": (0, 0, 1, 0)}
+        res = rgb_mask(self.props(f, c, {"_RGBMask": "m"}), {})
+        self.assertEqual([x["index"] for x in res["layers"]], [0, 1, 3])  # blue depends on vertex colours
+        spec = json.loads(res["mask"][len(MASK_PREFIX):])
+        with tempfile.TemporaryDirectory() as d:
+            spec["tex"] = os.path.join(d, "m.png")
+            Image.new("RGBA", (2, 2), (10, 20, 30, 40)).save(spec["tex"])
+            data, _ = encode_image(MASK_PREFIX + json.dumps(spec), 64)
+        self.assertEqual(Image.open(io.BytesIO(data)).getpixel((0, 0)), (10, 235, 30, 40))
+        self.assertEqual(rgb_mask(self.props(f, {}, {"_RGBMask": "m"}), {})["mask"], "/p/m.png")
+
+    def test_pbr_lighting_and_outline_mask(self):
+        from toon_params import MASK_PREFIX, lighting, outline
+        res = lighting(self.props({"_LightingMode": 9, "_ShadowStrength": 0}))
+        self.assertEqual((res["kind"], res["strength"]), ("lambert", 1.0))
+        f = {"_EnableOutlines": 1, "_LineWidth": 1}
+        self.assertEqual(outline(self.props(f, {}, {"_OutlineMask": "m"}))["mask"], "/p/m.png")
+        self.assertIsNone(outline(self.props({**f, "_OutlineMaskChannel": 4}, {}, {"_OutlineMask": "m"}))["mask"])
+        m = outline(self.props({**f, "_OutlineMaskChannel": 2}, {}, {"_OutlineMask": "m"}))["mask"]
+        self.assertEqual(json.loads(m[len(MASK_PREFIX):])["channel"], 2)
+
+    def test_theme_colours(self):
+        base = {"_XThemeIndex": 1}
+        colors = {"_GlobalThemeColor0": (0.5, 0.25, 0.25, 1)}
+        get = lambda **f: self.props({**base, **f}, colors).c("_X")  # noqa: E731
+        self.assertEqual(get(_GlobalThemeSaturationMethod0=1), [0.5, 0.25, 0.25, 1.0])
+        self.assertEqual(get(_GlobalThemeSaturationMethod0=1, _GlobalThemeBrightness0=1), [1.0, 0.5, 0.5, 1.0])
+        self.assertEqual(get(_GlobalThemeSaturationMethod0=1, _GlobalThemeSaturation0=1), [0.5, 0.0, 0.0, 1.0])
+        grey = get(_GlobalThemeSaturationMethod0=1, _GlobalThemeSaturation0=-1)
+        self.assertEqual(len(set(grey[:3])), 1)
+
+    def test_alpha_map_mix(self):
+        import numpy as np
+        from toon_params import alpha
+        be = self.blender()
+        f = {"_Mode": 2, "_AlphaMaskBlendStrength": 1, "_AlphaMaskR": 0, "_AlphaMaskG": 1, "_AlphaMaskB": 0, "_AlphaMaskA": 0,
+             "_AlphaMaskChannelBlendMode": 0, "_AlphaMaskGamma": 2}
+        am = alpha(self.props(f, {"_AlphaMaskMinMax": (0.5, 1, 0, 1)}, {"_AlphaMask": "m"}), {})["alpha_mask"]
+        got = be.alpha_map_values(np.array([[1, 0.25, 0, 0], [0, 0.75, 0, 0], [0, 1, 0, 0]], np.float32), am)
+        np.testing.assert_allclose(got, [0, 0.25, 1], atol=1e-5)
+        neutral = {**f, "_AlphaMaskR": 1, "_AlphaMaskG": 0, "_AlphaMaskGamma": 1}
+        self.assertEqual(set(alpha(self.props(neutral, {}, {"_AlphaMask": "m"}), {})["alpha_mask"]),
+                         {"texture", "mode", "invert", "scale", "offset", "st"})
+
+    def test_chromatize_and_tint(self):
+        import numpy as np
+        be = self.blender()
+        lin = np.array([[0.4, 0.2, 0.1], [0.3, 0.3, 0.3], [0.9, 0.1, 0.05]], np.float32)
+        np.testing.assert_allclose(be.from_oklab(be.to_oklab(lin)), lin, atol=1e-5)
+        grey = be.chromatize(lin, -1)
+        np.testing.assert_allclose(grey, grey[:, :1].repeat(3, 1), atol=1e-3)
+        strong = be.chromatize(lin, 10)
+        self.assertTrue(((strong >= 0) & (strong <= 1)).all())
+        np.testing.assert_allclose(strong[1], lin[1], atol=1e-3)  # grey has no colour to strengthen
+        np.testing.assert_allclose(be.to_oklab(strong)[:, 0], be.to_oklab(lin)[:, 0], atol=1e-2)  # lightness stays
+        blue = be.tint_pixels(lin, [0, 0, 1, 1])
+        self.assertGreater(blue[0, 2], blue[0, 0])
+        np.testing.assert_allclose(be.tint_pixels(lin, [0, 0, 1, 0]), lin)
+        adj = {"gamma": 1.2, "chromatize": 0.5}
+        self.assertEqual(be.runtime_color_slot({"color_adjust": adj})["color_adjust"], {"chromatize": 0.5})
+        self.assertIsNone(be.runtime_color_slot({"color_adjust": {"gamma": 1.2}})["color_adjust"])
+
+    def test_decal_fit_and_adjust(self):
+        from PIL import Image
+        from toon_params import Props, decals
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "d.png")
+            Image.new("RGB", (4, 2)).save(path)
+            f = {"_DecalEnabled": 1, "_DecalColorAdjustEnabled": 1, "_DecalSaturation": -1, "_DecalGamma": 1}
+
+            def one(**kw):
+                return decals(Props({**f, **kw}, {}, {"_DecalTexture": "d"}, None, {"d": path}.get), {})[0][0]
+            self.assertEqual(one()["scale"], [1, 1])
+            self.assertEqual(one(_Decal0AspectRatioMode=1)["scale"], [1, 0.5])
+            self.assertEqual(one(_Decal0AspectRatioMode=2)["scale"], [2, 1])
+            self.assertEqual(one()["adjust"], {"saturation": -1.0})
+            self.assertNotIn("adjust", one(_DecalColorAdjustEnabled=0))
+
+    def test_package_table_knows_poiyomi_11(self):
+        from unitypackage import load_table
+        t = load_table()
+        self.assertEqual(t["guids"]["57f087a000b2c1687ba083ae4f8854de"], ["poiyomi-pro", "11.0"])
+        self.assertEqual(t["guids"]["1f5101c921ac040249ec82dc99b45ea6"], ["com.poiyomi.toon", "11.0"])
 
 
 if __name__ == "__main__":

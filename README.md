@@ -20,7 +20,8 @@
 ### Highlights
 - 🎭 **Your avatar everywhere:** lobby, board, minigames, ragdoll and result screens. It follows the figure's animations and is scaled to fit automatically.
 - 🔗 **Shared over Steam:** friends with the mod see your avatar without copying files around. The host approves new avatars with one key press.
-- 🎛️ **Expressions in the game:** switch your avatar's VRChat expressions menu while playing: clothes and parts on/off, variants, sliders for blendshapes and colours, makeup, decals and glow. Radial menu like in VRChat (**R** or the right stick), everyone sees the result.
+- 🎛️ **Expressions in the game:** switch your avatar's VRChat expressions menu while playing: clothes and parts on/off, variants, sliders for blendshapes and colours, makeup, decals and glow. Radial menu like in VRChat (**F** or the right stick), everyone sees the result.
+- 💃 **Emotes:** a wheel with dances, gestures and taunts (**G** or the left stick), with your avatar or the default figure. Players with the mod see them.
 - ✨ **Toon shader:** rim lights, matcaps, emission, glitter, outlines, normal maps and transparency, taken over from Poiyomi materials. Decals are baked into the textures.
 - 🛠️ **Converter:** pick your VRChat Unity project and avatar in a window, switch toggles (horns, jacket …), see a preview and get a ready-to-use VRM. Runs on Windows, macOS and Linux.
 - 🌍 **English and German:** in-game texts and converter follow your system language.
@@ -46,11 +47,11 @@
 ## Expressions in the game
 Avatars converted with 0.8.0 or later carry their VRChat expressions menu. In the game:
 
-- **R** (or the right stick button) opens and closes the radial menu, like in VRChat. Mouse: click an entry, click the centre or right click to go back, Esc closes. Controller: left stick points, A chooses, B goes back. Submenus and the creator's icons are kept.
+- **F** (or the right stick button) opens and closes the radial menu, like in VRChat. Mouse: click an entry, click the centre or right click to go back, Esc closes. Controller: left stick points, A chooses, B goes back. Submenus and the creator's icons are kept.
 - Left of the radial stands your avatar: drag to turn it, mouse wheel to zoom at the pointer, drag with the right button to move the view, double click for the whole avatar.
 - The button below the radial sets all entries of your avatar back to default; one more click undoes that, as long as you have not changed anything since.
 - Developer tools (off by default, switch them on in the F9 window or with `[Debug] DevTools`): **Looks wrong** (below the radial) notes that the avatar or the last used entry does not look like in VRChat, with a picture and an optional description. The notes stay on your PC (`BepInEx/data/avatar-reports/`), nothing is sent; they help to find converter problems.
-- **Import VRChat settings** (mod menu, expressions) takes the values you last used for this avatar in VRChat (`LocalAvatarData`, searched automatically or set with `[Avatars] VRChatData`). If several VRChat uploads of the avatar fit, choose the file (date, Windows or Linux) above the button; the newest is the default.
+- **Import VRChat settings** (mod menu, Avatar Skins page) takes the values you last used for this avatar in VRChat (`LocalAvatarData`, searched automatically or set with `[Avatars] VRChatData`). If several VRChat uploads of the avatar fit, choose the file (date, Windows or Linux) above the button; the newest is the default.
 - Right of the radial is the list of all your avatars: click one to wear it, click the header to fold the list (remembered). The search field finds avatars by name (Enter wears the first hit, Esc clears it), avatars with a star come first. The dots below change the colours of the menu.
 - Toggles and choices switch parts, clothes and variants. Sliders (VRChat radial puppets): hold the mouse button on the ring and turn, the mouse wheel changes by 1 %, or turn the left stick.
 - What can be switched: objects and material slots on/off, blendshapes, bone scales, UV tiles, and with the toon shader also colour (hue, tint, saturation, brightness), decals, emission, colour masks (makeup, freckles), matcaps (sclera, stockings, latex), glitter and post processing (grayscale, brightness).
@@ -58,8 +59,11 @@ Avatars converted with 0.8.0 or later carry their VRChat expressions menu. In th
 - Entries the game cannot reproduce (gestures, sounds, particles, SPS, some shader effects) are left out; the converter lists them in its log.
 - Older VRM files keep working unchanged, just without the menu. Convert again to get it.
 
+### Emotes
+**G** (or the left stick button) opens the emote wheel: dances, gestures and taunts, without sound. It works in the lobby, on the board, in minigames and on the result screens, with your avatar or the default figure. The same key stops a running emote, moving or the next turn stops it too. The animations are the game's own, the mod contains none; some can only be chosen once the game has loaded them. Only players with this version of the mod see the emotes. The host can switch them off for minigames (`[Sync] EmotesInMinigames`).
+
 ### Mod menu
-With the mod menu (`modmenue.pummelparty`, opens with **F4**) installed, Avatar Skins adds its own page there: *Open VRM folder* (on Linux/Proton in the system file manager), the sync window and all expressions as switches and choices. F4 then opens only the mod menu; an old `StatusKey = F4` is cleared once, the sync window stays reachable from the menu. The radial menu does not react while the mod menu is open.
+With the mod menu (`modmenue.pummelparty`, opens with **F4**) installed, Avatar Skins adds its own page there: *Open VRM folder* (on Linux/Proton in the system file manager), the sync window, the VRChat import and all settings sorted by use. The expressions are only in the radial menu. Hints, questions and updates appear as cards in the style of the game (mod menu 0.2.0 or later). F4 then opens only the mod menu; an old `StatusKey = F4` is cleared once, the sync window stays reachable from the menu. The radial menu does not react while the mod menu is open.
 
 ## Sharing avatars
 - Players with the mod share their avatars over Steam (a separate channel next to the game). With `[Sync] AlwaysShare` (default on, switch in the F4 window) every own avatar is shared; you confirm that you may distribute your avatars. With it off, **F6** confirms once per file.
@@ -100,8 +104,8 @@ All fields are optional; missing ones come from the local config. The values app
 
 | Section | Keys |
 |---|---|
-| `[Avatars]` | `Enabled`, `Language` (auto/en/de), `Folder`, `OwnAvatar`, `Assignment` (e.g. `PlayerOne=Split.vrm; PlayerTwo=Other.vrm`), `Scale`, `FitTo` (head/hips), `HideHat`, `HideCape`, `HideExtras`, `Shader` (auto/toon/game/Standard), `Glitter`, `Outline`, `Brightness` (0.65), `Shading` (0.35), `ToggleKey` (F8), `CycleKey` (F7), `RadialKey` (R), `RadialPad` (on), `RadialShowcase` (on, your avatar large next to the radial), `RadialShowcaseLight` (0.5, brightness of that preview), `RadialListOpen` (on, avatar list unfolded), `RadialTheme` (Lagoon/Violet/Ember/Graphite), `RadialFavourites` (avatars with a star, separated by `|`), `RadialAnimation` (on), `AutoLoadout` (on, game preset A when joining a lobby), `VRChatData` (LocalAvatarData folder for the VRChat import, empty = search), `CastShadows` (on), `ExtraLights` (on), `PreciseBounds` (off) |
-| `[Sync]` | `Enabled`, `MaxMB` (60), `MaxTriangles` (300000), `Shared`, `ApproveKey` (F6), `RejectKey` (Ctrl+F6), `AllowChangesInMatch`, `PreviewBeforeApproval`, `TrustedSteamIDs`, `AlwaysShare` (on), `ApproveFriends` (on), `StatusKey` (F4), `SourceUrl`, `SourceToken`, `ServerHint` (on) |
+| `[Avatars]` | `Enabled`, `Language` (auto/en/de), `Folder`, `OwnAvatar`, `Assignment` (e.g. `PlayerOne=Split.vrm; PlayerTwo=Other.vrm`), `Scale`, `FitTo` (head/hips), `HideHat`, `HideCape`, `HideExtras`, `Shader` (auto/toon/game/Standard), `Glitter`, `Outline`, `Brightness` (0.65), `Shading` (0.35), `ToggleKey` (F8), `CycleKey` (F7), `RadialMenuKey` (F; until 0.8.1 `RadialKey` = R, changed once), `RadialPad` (on), `RadialShowcase` (on, your avatar large next to the radial), `RadialShowcaseLight` (0.5, brightness of that preview), `RadialListOpen` (on, avatar list unfolded), `RadialTheme` (Lagoon/Violet/Ember/Graphite), `RadialFavourites` (avatars with a star, separated by `|`), `RadialAnimation` (on), `EmoteWheelKey` (G), `EmoteWheelPad` (on), `AutoLoadout` (on, game preset A when joining a lobby), `VRChatData` (LocalAvatarData folder for the VRChat import, empty = search), `CastShadows` (on), `ExtraLights` (on), `PreciseBounds` (off) |
+| `[Sync]` | `Enabled`, `MaxMB` (60), `MaxTriangles` (300000), `Shared`, `ApproveKey` (F6), `RejectKey` (Ctrl+F6), `AllowChangesInMatch`, `PreviewBeforeApproval`, `TrustedSteamIDs`, `AlwaysShare` (on), `ApproveFriends` (on), `StatusKey` (F4), `EmotesInMinigames` (on, host only), `SourceUrl`, `SourceToken`, `ServerHint` (on) |
 | `[Update]` | `Check` (on), `Skip` (version not to ask for again) |
 | `[Debug]` | `PerfKey` (F9), `PerfLogEvery` (0 = off; seconds between rows of a performance CSV), `DevTools` (off) |
 

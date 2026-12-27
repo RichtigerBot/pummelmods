@@ -23,6 +23,9 @@ namespace AvatarSkins
 
         public string File;
         public Component Owner;
+        /// <summary>Your own figure or a clone of it: only these follow the expressions menu. Another player may wear the
+        /// same file (a shared avatar with the same checksum resolves to the file in your avatar folder).</summary>
+        internal bool Own;
         /// <summary>Per-avatar settings (compact), to detect changes.</summary>
         public string SettingsKey = "";
         private AvatarSettings _settings = AvatarSettings.Empty;
@@ -680,9 +683,14 @@ namespace AvatarSkins
             _boundsFixed = true;
         }
 
+        private static readonly HarmonyLib.AccessTools.FieldRef<ClothAttachments, List<ClothAttachment>> CapeAttachments =
+            HarmonyLib.AccessTools.FieldRefAccess<ClothAttachments, List<ClothAttachment>>("m_activeAttachments");
+
         /// <summary>
         /// The cape mesh hangs on the neck bone (not under the CapeController) and has a Cloth component.
         /// Hide all renderers under the figure's Cloth objects; search the list again about every second.
+        /// Some capes (Royal Cape: WhiteClothBall) also spawn decorations through ClothAttachments; those sit next to
+        /// the cape on the neck bone, not under it, and are hidden as well.
         /// </summary>
         private void HideCape()
         {
@@ -690,9 +698,19 @@ namespace AvatarSkins
             {
                 _capeScanFrame = Time.frameCount + 60;
                 foreach (var cloth in _ppRoot.GetComponentsInChildren<Cloth>(true))
-                    foreach (var r in cloth.GetComponentsInChildren<Renderer>(true))
-                        if (r != null && !_capeRenderers.Contains(r) && !r.transform.IsChildOf(transform))
-                            _capeRenderers.Add(r);
+                {
+                    AddCapeRenderers(cloth.gameObject);
+                    foreach (var att in cloth.GetComponentsInChildren<ClothAttachments>(true))
+                    {
+                        List<ClothAttachment> list;
+                        try { list = CapeAttachments(att); }
+                        catch (Exception) { list = null; }
+                        if (list != null)
+                            foreach (var a in list)
+                                if (a?.obj != null)
+                                    AddCapeRenderers(a.obj);
+                    }
+                }
             }
             for (int i = _capeRenderers.Count - 1; i >= 0; i--)
             {
@@ -700,6 +718,13 @@ namespace AvatarSkins
                 if (r == null) { _capeRenderers.RemoveAt(i); continue; }
                 r.forceRenderingOff = true;
             }
+        }
+
+        private void AddCapeRenderers(GameObject root)
+        {
+            foreach (var r in root.GetComponentsInChildren<Renderer>(true))
+                if (r != null && !_capeRenderers.Contains(r) && !r.transform.IsChildOf(transform))
+                    _capeRenderers.Add(r);
         }
 
         /// <summary>

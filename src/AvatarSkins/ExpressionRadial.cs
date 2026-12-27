@@ -8,7 +8,7 @@ using UnityEngine;
 namespace AvatarSkins
 {
     /// <summary>
-    /// Radial quick menu for the own avatar's expressions (task 003): R (or the right stick button) opens and closes
+    /// Radial quick menu for the own avatar's expressions (task 003): F (or the right stick button) opens and closes
     /// it. Mouse: the cursor is shown, click an entry to choose it, click the centre or right click to go back.
     /// Controller: left stick points, A chooses, B goes back. Sliders (VRChat radial puppets): hold the mouse button on
     /// the ring and turn, mouse wheel ±1 %, or turn the left stick; saved on release.
@@ -22,6 +22,8 @@ namespace AvatarSkins
         internal static ConfigEntry<bool> RadialPad;
 
         private bool _open;
+        /// <summary>The radial is open (the emote wheel does not open meanwhile).</summary>
+        internal static bool OpenNow;
         private AvatarShowcase _showcase;
         internal static ConfigEntry<bool> ShowcaseCfg;
         internal static ConfigEntry<float> ShowcaseLightCfg;
@@ -50,7 +52,8 @@ namespace AvatarSkins
         internal static void BindConfig(ConfigFile cfg)
         {
             const string s = ConfigCompat.AvatarsSection;
-            RadialKey = ConfigMigrator.Bind(cfg, s, "RadialKey", new KeyboardShortcut(KeyCode.R),
+            // was "RadialKey" = R until 0.8.1; R is also the game's "View Map" (Host Tools): an old R becomes F once (ConfigCompat)
+            RadialKey = ConfigMigrator.Bind(cfg, s, "RadialMenuKey", new KeyboardShortcut(KeyCode.F),
                 "Opens and closes the radial expressions menu of your avatar (click an entry, right click = back).");
             RadialPad = ConfigMigrator.Bind(cfg, s, "RadialPad", true,
                 "Controller: the right stick button opens and closes the radial menu (left stick points, A chooses, B goes back).");
@@ -140,7 +143,7 @@ namespace AvatarSkins
             {
                 if (_uiBlocked.Count > 0 && Time.frameCount > _uiUnblockFrame)
                     SetUiBlocked(false); // one frame later: the click that closed the radial must not reach the game
-                if ((key || padToggle) && !ModMenuOpen && Plugin.Active && !AvatarCheck.Running)
+                if ((key || padToggle) && !ModMenuOpen && Plugin.Active && !AvatarCheck.Running && !EmoteWheel.OpenNow)
                     Open();
                 return;
             }
@@ -351,6 +354,7 @@ namespace AvatarSkins
         private void Open()
         {
             _open = true;
+            OpenNow = true;
             _stick = Vector2.zero;
             _hover = RadialMenu.HitNone;
             _data = null;
@@ -400,6 +404,7 @@ namespace AvatarSkins
             if (!_open)
                 return;
             _open = false;
+            OpenNow = false;
             CommitSlider();
             _picker.StopTyping();
             _report.Close();

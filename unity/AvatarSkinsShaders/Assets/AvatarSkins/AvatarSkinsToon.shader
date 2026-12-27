@@ -662,7 +662,10 @@ Shader "AvatarSkins/Toon"
                 float w = _OutlineWidth * 0.01 * mask;
                 float4 p = v.vertex;
                 p.xyz += normalize(v.normal) * w;
-                o.pos = w > 0 ? UnityObjectToClipPos(p) : float4(0, 0, -1, 1); // discard without width
+                // Without any width the whole pass is dropped (same for every vertex). A vertex where only the mask is 0
+                // stays on the surface and the fragment clips it: sending single vertices out of view stretched the
+                // triangles towards the screen centre (stripes on the score screen, task 035).
+                o.pos = _OutlineWidth > 0 ? UnityObjectToClipPos(p) : float4(0, 0, -1, 1);
                 o.uv = uv;
                 UNITY_TRANSFER_FOG(o, o.pos);
                 return o;
@@ -670,6 +673,7 @@ Shader "AvatarSkins/Toon"
 
             fixed4 frag(v2f i) : SV_Target
             {
+                clip(tex2D(_OutlineMask, i.uv).r - 0.001);
                 fixed4 tex = UNITY_SAMPLE_TEX2D(_MainTex, i.uv) * _Color;
                 tex.rgb = MainColor(tex.rgb);
                 tex.a = saturate(tex.a + _ASAlphaMod);

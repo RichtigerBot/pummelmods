@@ -26,12 +26,13 @@ namespace AvatarSkins
         private string _message;
         private float _messageUntil;
         private bool _busy;
+        private bool _asCard; // shown by the mod menu, not here
         private UnityWebRequest _req;
 
         internal static void BindConfig(ConfigFile cfg)
         {
-            CheckCfg = cfg.Bind("Update", "Check", true, "At game start: look for a newer version on GitHub and ask before installing it.");
-            SkipCfg = cfg.Bind("Update", "Skip", "", "Version you chose to skip (no more question for it).");
+            CheckCfg = ConfigMigrator.Bind(cfg, "Update", "Check", true, "At game start: look for a newer version on GitHub and ask before installing it.");
+            SkipCfg = ConfigMigrator.Bind(cfg, "Update", "Skip", "", "Version you chose to skip (no more question for it).");
         }
 
         private static void Log(string msg) => Plugin.Log.LogInfo("[Update] " + msg);
@@ -107,7 +108,7 @@ namespace AvatarSkins
             _busy = false;
             if (data == null)
             {
-                Show(Loc.T("Update download failed. Next try at the next game start."), 8);
+                Show(Loc.T("Update download failed. Next try at the next game start."), 8, "warn");
                 yield break;
             }
             string sha;
@@ -116,19 +117,19 @@ namespace AvatarSkins
             if (sha != rel.Sha256)
             {
                 Log($"checksum mismatch: {sha} instead of {rel.Sha256}");
-                Show(Loc.T("Update download damaged (checksum). Next try at the next game start."), 8);
+                Show(Loc.T("Update download damaged (checksum). Next try at the next game start."), 8, "warn");
                 yield break;
             }
             try
             {
                 int n = Stage(data, rel.Version);
                 Log($"{rel.Version} downloaded ({data.Length / 1024} KB, {n} files), installed at the next game start");
-                Show(Loc.F("Avatar Skins {0} downloaded. It is installed when you restart the game.", rel.Version), 10);
+                Show(Loc.F("Avatar Skins {0} downloaded. It is installed when you restart the game.", rel.Version), 10, "ok");
             }
             catch (Exception e)
             {
                 Plugin.Log.LogError("[Update] " + e);
-                Show(Loc.T("Update could not be saved (see log)."), 8);
+                Show(Loc.T("Update could not be saved (see log)."), 8, "warn");
             }
         }
 
@@ -165,17 +166,49 @@ namespace AvatarSkins
             return n;
         }
 
-        private void Show(string text, float seconds)
+        private void Show(string text, float seconds, string kind = null)
         {
+            if (Notice.Show(text, kind, seconds))
+                return;
             _message = text;
             _messageUntil = Time.realtimeSinceStartup + seconds;
         }
 
+        private void Update()
+        {
+            _asCard = false;
+            if (_busy)
+                _asCard = Notice.Card("update", null, Loc.F("Downloading update … {0} %", (int)((_req != null ? _req.downloadProgress : 0f) * 100)));
+            else if (_offer != null)
+                _asCard = Notice.Card("update", Loc.F("Avatar Skins {0} is available (you have {1}).", _offer.Version, MyPluginInfo.PLUGIN_VERSION),
+                    Loc.T("Download now? It is installed at the next game start."), null,
+                    new[] { "+" + Loc.T("Download"), Loc.T("Later"), Loc.T("Skip this version") }, Answer);
+        }
+
+        /// <summary>Answer to the offer: 0 = download, 1 = later, 2 = skip this version.</summary>
+        private void Answer(int button)
+        {
+            var rel = _offer;
+            if (rel == null)
+                return;
+            _offer = null;
+            if (button == 0)
+                StartCoroutine(Download(rel));
+            else if (button == 2)
+            {
+                SkipCfg.Value = rel.Version;
+                Log($"{rel.Version} skipped");
+            }
+        }
+
         private void OnGUI()
         {
+            if (_asCard)
+                return;
             if (_offer == null && (_message == null || Time.realtimeSinceStartup > _messageUntil) && !_busy)
                 return;
             var r = new Rect(Screen.width - 460, 20, 440, _offer != null ? 150 : 70);
+            GUISkin old = GameSkin.Begin();
             GUILayout.BeginArea(r, GUI.skin.box);
             var text = new GUIStyle(GUI.skin.label) { fontSize = 16, wordWrap = true };
             if (_busy)
@@ -190,24 +223,17 @@ namespace AvatarSkins
                 GUILayout.FlexibleSpace();
                 GUILayout.BeginHorizontal();
                 if (GUILayout.Button(Loc.T("Download"), GUILayout.Height(28)))
-                {
-                    var rel = _offer;
-                    _offer = null;
-                    StartCoroutine(Download(rel));
-                }
+                    Answer(0);
                 if (GUILayout.Button(Loc.T("Later"), GUILayout.Height(28)))
-                    _offer = null;
+                    Answer(1);
                 if (GUILayout.Button(Loc.T("Skip this version"), GUILayout.Height(28)))
-                {
-                    SkipCfg.Value = _offer.Version;
-                    Log($"{_offer.Version} skipped");
-                    _offer = null;
-                }
+                    Answer(2);
                 GUILayout.EndHorizontal();
             }
             else
                 GUILayout.Label(_message, text);
             GUILayout.EndArea();
+            GUI.skin = old;
         }
     }
 }

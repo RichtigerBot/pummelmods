@@ -29,7 +29,7 @@ namespace AvatarSkins
                         old = v;
                 }
             }
-            var e = cfg.Bind(section, key, def, desc);
+            var e = cfg.Bind(section, key, def, new ConfigDescription(desc, null, MenuTexts.Tags(section, key)));
             if (old != null)
             {
                 e.SetSerializedValue(ConfigCompat.MapValue(key, old));

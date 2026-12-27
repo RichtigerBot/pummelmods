@@ -25,12 +25,30 @@ def emission_level(color: list[float], strength: float) -> tuple[list[float], fl
     return [round(x / k, 4) for x in color[:3]] + list(color[3:]), round(level, 4)
 
 
+def theme_saturation(rgb, amount: float) -> list[float]:
+    """Saturation of a Poiyomi 11 theme colour: below 0 towards grey, above 0 towards the pure hue of the same peak."""
+    lo, hi = min(rgb), max(rgb)
+    if abs(amount) < 1e-4 or hi - lo < 1e-4:
+        return list(rgb)
+    if amount < 0:
+        grey = 0.3 * rgb[0] + 0.59 * rgb[1] + 0.11 * rgb[2]
+        return [x + (grey - x) * min(-amount, 1.0) for x in rgb]
+    t, dim = min(amount, 1.0), 1.0 + 0.35 * max(amount - 1.0, 0.0)
+    return [(x + ((x - lo) / (hi - lo) * hi - x) * t) / dim for x in rgb]
+
+
 class Props:
     """Access to material values; renamed (animated) variants with a suffix take precedence."""
 
     def __init__(self, floats: dict, colors: dict, textures: dict, suffix: str | None, tex_path):
         self.floats, self.colors, self.textures, self.suffix = floats, colors, textures, suffix
         self.tex_path = tex_path
+
+    @property
+    def modern(self) -> bool:
+        """Poiyomi 10 or newer: Unity saves every property of the shader, and this one came with 10.0. (_RimSharpness is
+        no sign of an older one: upgraded materials keep the old value.)"""
+        return "_RimLinear" in self.floats
 
     def f(self, name: str, default: float = 0.0) -> float:
         if self.suffix and f"{name}_{self.suffix}" in self.floats:
@@ -45,6 +63,12 @@ class Props:
             return color
         rgb = self.c(f"_GlobalThemeColor{i}")[:3]
         k = max(max(rgb), 1.0)  # HDR: Poiyomi takes the exposure off first
+        if self.f(f"_GlobalThemeSaturationMethod{i}") >= 0.5:  # Poiyomi 11: other saturation, brightness instead of value
+            h, s, v = colorsys.rgb_to_hsv(*(max(x, 0.0) / k for x in rgb))
+            rgb = theme_saturation(colorsys.hsv_to_rgb((h + self.f(f"_GlobalThemeHue{i}")) % 1.0, s, v),
+                                   self.f(f"_GlobalThemeSaturation{i}"))
+            k *= max(self.f(f"_GlobalThemeBrightness{i}") + 1.0, 0.0)
+            return [round(x * k, 4) for x in rgb] + list(color[3:])
         h, s, v = colorsys.rgb_to_hsv(*(max(x, 0.0) / k for x in rgb))
         clamp = lambda x: max(0.0, min(1.0, x))  # noqa: E731
         rgb = colorsys.hsv_to_rgb((h + self.f(f"_GlobalThemeHue{i}")) % 1.0, clamp(s + self.f(f"_GlobalThemeSaturation{i}")),
@@ -74,35 +98,78 @@ MASK_BLENDS = {0: lambda a, b: b, 1: lambda a, b: a - b, 2: lambda a, b: a * b, 
                4: min, 5: max, 6: lambda a, b: (a + b) / 2, 7: lambda a, b: a + b}
 
 
+LEVELS_NEUTRAL = [0.0, 1.0, 0.5, 0.0, 1.0]
+
+
+def mask_levels(p: Props, name: str, channel: int) -> list[float] | None:
+    """Poiyomi 11 "Mask Levels" of one channel of a mask texture (_<mask>ML…): [input min, input max, midpoint, output min,
+    output max], plus 1 at the end when the levels themselves invert. None = neutral, or an older Poiyomi."""
+    def v(key, default):
+        return p.c(f"{name}ML{key}", (default,) * 4)[channel]
+    lo, hi, mid = v("InputMin", 0.0), v("InputMax", 1.0), v("Midpoint", 0.5)
+    low, high = v("BoundsMin", 0.0), v("BoundsMax", 1.0)
+    if v("Normalize", 0.0) > 0.5 and high > low:  # the input range refers to the values the texture really has
+        lo, hi = round(low + (high - low) * lo, 4), round(low + (high - low) * hi, 4)
+    res = [lo, hi, mid, v("OutputMin", 0.0), v("OutputMax", 1.0)]
+    if v("Invert", 0.0) > 0.5:
+        return res + [1.0]
+    return None if res == LEVELS_NEUTRAL else res
+
+
+def rgba_levels(p: Props, name: str) -> list | None:
+    """mask_levels of all four channels, None when all are neutral."""
+    res = [mask_levels(p, name, i) for i in range(4)]
+    return res if any(res) else None
+
+
+def apply_levels(x: float, levels, invert: bool = False) -> float:
+    """Mask value 0–1 after its levels; invert = the mask's own invert switch (acts before the output range)."""
+    lo, hi, mid, out_lo, out_hi = (levels or LEVELS_NEUTRAL)[:5]
+    t = max(0.0, min(1.0, (x - lo) / (hi - lo))) if hi - lo > 1e-5 else float(x >= hi)
+    if mid != 0.5 and t > 0:
+        t **= math.log(0.5) / math.log(max(0.01, min(0.99, mid)))
+    if invert or (levels and len(levels) > 5):
+        t = 1.0 - t
+    return out_lo + (out_hi - out_lo) * t
+
+
 def mask(p: Props, name: str, invert: str, global_name: str, channel: str | None = None) -> str | None:
     """Mask of an effect: the texture path, or a MASK_PREFIX string when the mod's shader (red channel only) cannot use
     the texture as it is: other channel, inverted, or joined with one of the 16 channels of the material's four
     "Global Mask" textures (Sable: without it the tattoo glow covers the whole skin). Global masks only on UV0."""
     tex = p.t(name)
     ch, inv = int(p.f(channel or f"{name}Channel")) % 4, p.on(invert)
+    levels = mask_levels(p, name, ch) if tex else None
     n = int(p.f(global_name))
     glob = None
     if 1 <= n <= 16 and int(p.f(f"_GlobalMaskTexture{(n - 1) // 4}UV")) == 0:
         blend = int(p.f(f"{global_name}BlendType", 2))
         glob = {"tex": p.t(f"_GlobalMaskTexture{(n - 1) // 4}"), "channel": (n - 1) % 4, "blend": blend if blend in MASK_BLENDS else 2}
+        glob_levels = mask_levels(p, f"_GlobalMaskTexture{(n - 1) // 4}", (n - 1) % 4) if glob["tex"] else None
+        if glob_levels:
+            glob["levels"] = glob_levels
         if glob["tex"] is None and glob["blend"] == 2:
             glob = None  # no texture = white: changes nothing
-    if not inv and glob is None and (ch == 0 or tex is None):
+    if not inv and glob is None and levels is None and (ch == 0 or tex is None):
         return tex
-    return MASK_PREFIX + json.dumps({"tex": tex, "channel": ch, "invert": inv, "global": glob}, sort_keys=True)
+    spec = {"tex": tex, "channel": ch, "invert": inv, "global": glob}
+    if levels:
+        spec["levels"] = levels
+    return MASK_PREFIX + json.dumps(spec, sort_keys=True)
 
 
 def mask_pixels(spec: dict, own: bytes | None, glob: bytes | None, n: int, bright: bytes | None = None) -> bytes:
     """n grey values of a calculated mask; own/glob = the channel's values (None = no texture, white), bright = brightness
     of a colour texture that is multiplied in."""
     blend = MASK_BLENDS[spec["global"]["blend"]] if spec.get("global") else None
+    # tables: only 256 different input values
+    own_t = [apply_levels(x / 255, spec.get("levels"), bool(spec.get("invert"))) for x in range(256)]
+    glob_t = [apply_levels(x / 255, spec["global"].get("levels")) for x in range(256)] if blend else None
     res = bytearray(n)
     for i in range(n):
-        a = own[i] / 255 if own else 1.0
-        if spec.get("invert"):
-            a = 1.0 - a
+        a = own_t[own[i]] if own else own_t[255]
         if blend:
-            a = blend(a, glob[i] / 255 if glob else 1.0)
+            a = blend(a, glob_t[glob[i]] if glob else 1.0)
         if bright:
             a = max(0.0, min(1.0, a)) * bright[i] / 255
         res[i] = int(max(0.0, min(1.0, a)) * 255 + 0.5)
@@ -135,6 +202,13 @@ def rims(p: Props) -> list[dict]:
         if not p.on(enable):
             continue
         pre = f"_Rim{n}"
+        sharpness = p.f(f"{pre}Sharpness", 0.25)
+        if p.modern and int(p.f(f"{pre}Style")) == 0:
+            # Poiyomi 10 replaced the sharpness by a blur measured from the rim's edge; the mod's shader wants the inner end
+            edge = -0.05 + 1.05 * p.f(f"{pre}Width", 0.8)
+            if edge <= 0:
+                continue  # Poiyomi 10+: width 0 switches the rim light off
+            sharpness = max(0.0, min(1.0, edge - p.f(f"{pre}Blur", 0.65)))
         rim_mask = mask(p, f"{pre}Mask", f"{pre}MaskInvert", f"{pre}GlobalMask")
         if p.t(f"{pre}Tex"):  # colour texture of the rim light: its brightness goes into the mask (Zephyr: black = no light)
             spec = json.loads(rim_mask[len(MASK_PREFIX):]) if (rim_mask or "").startswith(MASK_PREFIX) else \
@@ -144,7 +218,7 @@ def rims(p: Props) -> list[dict]:
             "mode": rim_mode(p, n),
             "color": p.c(f"{pre}LightColor"),
             "width": round(p.f(f"{pre}Width", 0.8), 4),
-            "sharpness": round(p.f(f"{pre}Sharpness", 0.25), 4),
+            "sharpness": round(sharpness, 4),
             "brightness": round(p.f(f"{pre}Brightness", 1.0), 4),
             "baseMix": round(p.f(f"{pre}BaseColorMix", 0.0), 4),
             "blend": round(p.f(f"{pre}BlendStrength", 1.0), 4),
@@ -303,6 +377,11 @@ def glitter(p: Props) -> dict | None:
 RGB_CHANNELS = ("Red", "Green", "Blue", "Alpha")
 
 
+def rgba_mask(tex: str | None, levels: list | None) -> str | None:
+    """A mask of which all four channels are used: the texture, or a MASK_PREFIX string with its levels."""
+    return MASK_PREFIX + json.dumps({"tex": tex, "rgba": levels}, sort_keys=True) if tex and levels else tex
+
+
 def rgb_mask(p: Props, tex_st: dict) -> dict | None:
     """Poiyomi "RGBA Color Masking": up to 4 layers (red, green, blue, alpha), each colour × its texture blended onto the
     base colour where its channel of the mask texture is set (no mask = white). Only a mask texture on UV0 (not vertex
@@ -310,6 +389,7 @@ def rgb_mask(p: Props, tex_st: dict) -> dict | None:
     "index" = 0–3 (red … alpha)."""
     if not p.on("_RGBMaskEnabled") or int(p.f("_RGBMaskType")) != 0 or int(p.f("_RGBMaskUV")) != 0:
         return None
+    vertex = p.c("_RGBMaskVertexMask", (0, 0, 0, 0))  # Poiyomi 11: vertex colours per channel instead of _RGBMaskType
     layers = []
     for i, ch in enumerate(RGB_CHANNELS):
         if p.f(f"_RGBA{ch}Enable", 1.0) < 0.5 or int(p.f(f"_{ch}TextureUV")) != 0:
@@ -318,7 +398,8 @@ def rgb_mask(p: Props, tex_st: dict) -> dict | None:
             blend = int(p.f(f"_RGBA{ch}BlendType"))
         else:  # before Poiyomi 9: one switch for all layers
             blend = 2 if p.on("_RGBBlendMultiplicative") else 0
-        if blend not in DECAL_BLENDS:
+        channel = int(p.f(f"_Rgb{ch}MaskChannel", i)) % 4 if i < 3 else 3
+        if blend not in DECAL_BLENDS or vertex[channel] >= 0.5:
             continue
         layers.append({
             "index": i,
@@ -326,11 +407,11 @@ def rgb_mask(p: Props, tex_st: dict) -> dict | None:
             "st": [round(x, 6) for x in tex_st.get(f"_{ch}Texture", IDENTITY_ST)],
             "color": p.c(f"_{ch}Color", (1, 1, 1, 1)),
             "blend": blend,
-            "channel": int(p.f(f"_Rgb{ch}MaskChannel", i)) % 4 if i < 3 else 3,
+            "channel": channel,
         })
     if not layers:
         return None
-    return {"mask": p.t("_RGBMask"), "maskSt": [round(x, 6) for x in tex_st.get("_RGBMask", IDENTITY_ST)], "layers": layers}
+    return {"mask": rgba_mask(p.t("_RGBMask"), rgba_levels(p, "_RGBMask")), "maskSt": [round(x, 6) for x in tex_st.get("_RGBMask", IDENTITY_ST)], "layers": layers}
 
 
 POST_DEFAULT = {"tint": [1.0, 1.0, 1.0], "hue": 0.0, "saturation": 1.0, "brightness": 1.0}
@@ -348,7 +429,9 @@ def post(p: Props) -> dict | None:
 def outline(p: Props) -> dict | None:
     if not p.on("_EnableOutlines") or p.f("_LineWidth") <= 0:
         return None
-    return {"width": round(p.f("_LineWidth"), 4), "color": p.c("_LineColor"), "mask": p.t("_OutlineMask")}
+    off = int(p.f("_OutlineMaskChannel")) > 3  # Poiyomi 11: 4 = no size mask
+    return {"width": round(p.f("_LineWidth"), 4), "color": p.c("_LineColor"),
+            "mask": None if off else mask(p, "_OutlineMask", "", "")}
 
 
 # Poiyomi decal blend modes that can be baked (numbers of 8.x/9.x); 7.3 numbered subtract/divide 18/19
@@ -373,6 +456,24 @@ def visible_cutoff(p: Props) -> float:
     return round(cut, 4)
 
 
+def alpha_map_mix(p: Props) -> dict:
+    """Poiyomi 10+: the alpha map may mix all four channels and has a range and a gamma. Only what is not neutral."""
+    res = {}
+    channels = [round(p.f(f"_AlphaMask{c}", 1.0 if c == "R" else 0.0), 4) for c in "RGBA"]
+    if channels != [1.0, 0.0, 0.0, 0.0]:
+        blend = int(p.f("_AlphaMaskChannelBlendMode", 2))
+        res.update(channels=channels, channel_blend=blend if blend in MASK_BLENDS else 2)
+    span = p.c("_AlphaMaskMinMax", (0, 1, 0, 1))[:2]
+    if span != [0.0, 1.0]:
+        res["range"] = span
+    if abs(p.f("_AlphaMaskGamma", 1.0) - 1.0) > 1e-3:
+        res["gamma"] = round(p.f("_AlphaMaskGamma", 1.0), 4)
+    levels = rgba_levels(p, "_AlphaMask")
+    if levels:
+        res["levels"] = levels
+    return res
+
+
 def alpha(p: Props, tex_st: dict) -> dict:
     """How the material uses alpha: glTF alphaMode (OPAQUE/MASK/BLEND), cutoff and the Poiyomi alpha map/offset to
     bake into the main texture's alpha channel."""
@@ -394,9 +495,42 @@ def alpha(p: Props, tex_st: dict) -> dict:
     mask, mask_mode = p.t("_AlphaMask"), int(p.f("_MainAlphaMaskMode", 2))
     if mask and 1 <= mask_mode <= 4 and int(p.f("_AlphaMaskUV")) == 0:
         res["alpha_mask"] = {"texture": mask, "mode": mask_mode, "invert": p.on("_AlphaMaskInvert"),
-                             "scale": p.f("_AlphaMaskScale", 1.0), "offset": p.f("_AlphaMaskValue"),
-                             "st": list(tex_st.get("_AlphaMask", IDENTITY_ST))}
+                             "scale": p.f("_AlphaMaskBlendStrength", p.f("_AlphaMaskScale", 1.0)), "offset": p.f("_AlphaMaskValue"),
+                             "st": list(tex_st.get("_AlphaMask", IDENTITY_ST)), **alpha_map_mix(p)}
     return res
+
+
+def image_size(path: str | None) -> tuple[int, int] | None:
+    try:
+        from PIL import Image  # noqa: PLC0415
+        with Image.open(path) as im:
+            return im.size
+    except (ImportError, OSError, AttributeError):
+        return None
+
+
+def decal_scale(p: Props, i: int, n: str, tex: str | None) -> list[float]:
+    """Scale of a decal; Poiyomi 10+ can fit it to the texture's aspect ratio (1 = shrink, 2 = grow)."""
+    sx, sy = p.c(f"_DecalScale{n}", (1, 1, 1, 0))[:2]
+    mode = int(p.f(f"_Decal{i}AspectRatioMode"))
+    size = image_size(tex) if mode in (1, 2) and tex else None
+    if size and size[0] != size[1]:
+        wide, short = size[0] > size[1], min(size) / max(size)
+        if mode == 1:
+            sx, sy = (sx, sy * short) if wide else (sx * short, sy)
+        else:
+            sx, sy = (sx / short, sy) if wide else (sx, sy / short)
+    return [round(sx, 6), round(sy, 6)]
+
+
+def decal_adjust(p: Props, n: str) -> dict:
+    """Poiyomi 10+ "Color Adjust" of one decal (same keys as avatar_spec.color_adjust), {} when off or neutral."""
+    if not p.on(f"_DecalColorAdjustEnabled{n}"):
+        return {}
+    res = {"gamma": p.f(f"_DecalGamma{n}", 1.0) - 1.0, "saturation": p.f(f"_DecalSaturation{n}"),
+           "chromatize": p.f(f"_DecalChromatize{n}"), "brightness": p.f(f"_DecalBrightness{n}")}
+    res = {k: round(v + (k == "gamma"), 4) for k, v in res.items() if abs(v) > 1e-3}
+    return {"adjust": res} if res else {}
 
 
 def decals(p: Props, tex_st: dict) -> tuple[list[dict], int]:
@@ -422,13 +556,14 @@ def decals(p: Props, tex_st: dict) -> tuple[list[dict], int]:
             "color": color,
             "alpha": round(alpha, 4),
             "position": p.c(f"_DecalPosition{n}", (0.5, 0.5, 0, 0))[:2],
-            "scale": p.c(f"_DecalScale{n}", (1, 1, 1, 0))[:2],
+            "scale": decal_scale(p, i, n, p.t(f"_DecalTexture{n}")),
             "rotation": round(p.f(f"_DecalRotation{n}"), 4),
             "side": p.c(f"_DecalSideOffset{n}", (0, 0, 0, 0)),
             "tiled": p.on(f"_DecalTiled{n}"),
             "blend": blend,
             "hue": _hue(p, f"_DecalHueShiftEnabled{n}", f"_DecalHueShift{n}"),
             "maskChannel": int(p.f(f"_Decal{i}MaskChannel", i)),
+            **decal_adjust(p, n),
         })
     return res, skipped
 
@@ -465,7 +600,7 @@ def normal(p: Props, tex_st: dict) -> dict | None:
 
 
 # Poiyomi _LightingMode: 0 TextureRamp, 1 Multilayer Math, 2 Wrapped, 3 Skin, 4 ShadeMap, 5 Flat, 6 Realistic,
-# 7 Cloth, 8 SDF. The mod's shader knows four kinds: flat (the mod's global shading setting), toon (shadow colour
+# 7 Cloth, 8 SDF, 9 PBR (Poiyomi 11). The mod's shader knows four kinds: flat (the mod's global shading setting), toon (shadow colour
 # with border and blur), ramp (texture by half Lambert) and lambert (with wrap).
 LIGHT_KINDS = ("flat", "toon", "ramp", "lambert")
 
@@ -475,7 +610,7 @@ def lighting(p: Props) -> dict | None:
     if "_LightingMode" not in p.floats:
         return None
     mode = int(p.f("_LightingMode", 5))
-    strength = max(0.0, min(1.0, p.f("_ShadowStrength", 1.0)))
+    strength = max(0.0, min(1.0, p.f("_ShadowStrength", 1.0))) if mode != 9 else 1.0  # PBR has no shadow strength
     if strength < 0.01 or mode in (5, 7, 8):
         return None  # flat, or modes not reproduced (cloth, SDF face shadows)
     res = {"kind": "", "strength": round(strength, 4), "border": 0.5, "blur": 0.1, "offset": 0.0, "wrap": 0.0,
@@ -495,7 +630,7 @@ def lighting(p: Props) -> dict | None:
                    blur=round(max(p.f("_BaseShade_Feather", 0.0001), 0.0001), 4), color=p.c("_1st_ShadeColor"))
     elif mode == 2:
         res.update(kind="lambert", wrap=round(max(0.0, p.f("_LightingWrappedWrap", 0.0)), 4))
-    else:  # 3 skin, 6 realistic
+    else:  # 3 skin, 6 realistic, 9 PBR (only its shading, no reflections)
         res.update(kind="lambert")
     if res["kind"] == "toon" and min(res["color"][:3]) > 0.99:
         return None  # white shadow colour: no shading at all

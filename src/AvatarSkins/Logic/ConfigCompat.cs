@@ -45,6 +45,7 @@ namespace AvatarSkins
             new Rename("Sync", "VorschauVorFreigabe", SyncSection, "PreviewBeforeApproval"),
             new Rename("Sync", "VertrauteSteamIDs", SyncSection, "TrustedSteamIDs"),
             new Rename("Sync", "StatusTaste", SyncSection, "StatusKey"),
+            new Rename(AvatarsSection, "RadialKey", AvatarsSection, "RadialMenuKey"), // 0.8.2: default R → F
         };
 
         /// <summary>Old keys that no longer exist at all (removed from the file).</summary>
@@ -74,6 +75,8 @@ namespace AvatarSkins
                     return l == "kopf" ? "head" : l.StartsWith("hü") || l.StartsWith("hue") ? "hips" : v;
                 case "Shader":
                     return l == "spiel" ? "game" : v;
+                case "RadialMenuKey": // the old default R is the game's "View Map"; a key chosen on purpose stays
+                    return l == "r" ? "F" : v;
             }
             return value;
         }

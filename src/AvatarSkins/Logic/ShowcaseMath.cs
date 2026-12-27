@@ -160,6 +160,11 @@ namespace AvatarSkins
         public static bool AvatarChanged(string shown, string current) =>
             !string.Equals(shown ?? "", current ?? "", StringComparison.OrdinalIgnoreCase);
 
+        /// <summary>The expressions menu changes a figure only if it is yours (or your clone) and wears the own file;
+        /// another player with the same avatar keeps their look.</summary>
+        public static bool OwnMenuApplies(bool own, string driverFile, string ownPath) =>
+            own && ownPath != null && string.Equals(driverFile, ownPath, StringComparison.OrdinalIgnoreCase);
+
         public static bool Inside(float px, float py, float x, float y, float w, float h) =>
             w > 0 && px >= x && px <= x + w && py >= y && py <= y + h;
     }

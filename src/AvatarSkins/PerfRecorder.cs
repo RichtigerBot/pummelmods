@@ -41,7 +41,7 @@ namespace AvatarSkins
         internal static void BindConfig(ConfigFile cfg)
         {
             // 0.8.0 had "PerfLogSeconds" = 10 for everyone; the new key starts off, the old one is removed (ConfigCompat.Obsolete)
-            PerfLogSecondsCfg = cfg.Bind("Debug", "PerfLogEvery", 0,
+            PerfLogSecondsCfg = ConfigMigrator.Bind(cfg, "Debug", "PerfLogEvery", 0,
                 "Write a performance row (CSV in BepInEx/AvatarSkins-perf) every N seconds for the whole session. 0 = off.");
         }
 

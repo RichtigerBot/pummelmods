@@ -23,9 +23,12 @@ der Host automatisch frei, andere neue bestätigt er mit **F6**.
 
 **Updates:** Beim Spielstart fragt die Mod, wenn es eine neue Version gibt. Installiert wird sie beim nächsten Spielstart.
 
-**Avatar im Spiel umstellen:** **R** (oder rechten Stick drücken) öffnet das Expressions-Menü deines Avatars wie in VRChat:
+**Avatar im Spiel umstellen:** **F** (oder rechten Stick drücken) öffnet das Expressions-Menü deines Avatars wie in VRChat:
 Kleidung und Teile an/aus, Varianten, Regler. Die anderen sehen dasselbe. Dafür den Avatar mit dem aktuellen Konverter neu
 umwandeln.
+
+**Emotes:** **G** (oder linken Stick drücken) öffnet das Emote-Rad mit Tänzen, Gesten und Spott. Dieselbe Taste oder Bewegen
+beendet das Emote. Mitspieler mit der aktuellen Mod sehen es.
 
 **Deinstallieren:** Unter Windows `AvatarSkins-Deinstallieren.bat` doppelklicken (im ZIP und auf der Release-Seite).
 Sie entfernt Mod, Konverter, Config und Cache, fragt vor dem Löschen deiner eigenen Avatare und entfernt BepInEx nur, wenn
