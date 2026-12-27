@@ -6,11 +6,13 @@ BepInEx-5-Mod mit Werkzeugen für den **Host** und die Spielrunde. Jede Funktion
 
 > ⚠️ **Ausnahme: Umschauen als Zuschauer.** Diese Funktion läuft auf dem eigenen Rechner. **Jeder Mitspieler, der sie nutzen will, muss die Mod selbst installieren.** Für alles andere reicht die Mod beim Host.
 
+Alle Texte im Spiel, auch die Chat-Ansagen, sind deutsch oder englisch. Sie folgen der Sprache des Mod-Menüs, ohne Menü der des Spiels (Deutsch, sonst Englisch). Die Chat-Ansagen sehen alle in der Sprache des Hosts.
+
 ## Funktionen
 
 ### Minigame beenden (nur Host; bis 0.1.1 eigene Mod „Minigame Skip“)
 Der Host kann ein laufendes Minigame vorzeitig beenden, z. B. wenn es festhängt. Danach läuft das Spiel normal weiter (Ergebnisbildschirm, Belohnungen, nächste Runde). Die Mod nutzt denselben Weg wie der eingebaute „Minigame überspringen“-Knopf des Spiels. Mitspieler brauchen dafür keine Mod.
-- **F3** (nur beim Host, während Countdown oder Spiel) öffnet die Host-Tools-Seite im Mod-Menü; ohne Mod-Menü eine eigene Auswahl:
+- **F3** (nur beim Host, während Countdown oder Spiel) öffnet eine kleine Auswahl (dieselben Knöpfe gibt es auch auf der Host-Tools-Seite im Mod-Menü, F4):
   - **1** – Zwischenstand werten: reguläre Wertung des Spiels zum Zeitpunkt des Abbruchs. Bei Überlebens-Minigames bekommen die noch Lebenden die Spitzenwertung.
   - **2** – Ohne Wertung: Alle teilen sich Platz 1 und bekommen die Belohnung dafür. Für Trost-Items zählt das Minigame nicht.
   - **F3** nochmal – abbrechen. Nach 15 s schließt sich die Auswahl von selbst.
@@ -27,6 +29,20 @@ Wer in den letzten Minigames der laufenden Partie oft hinten lag, bekommt beim M
 - Minigames, in denen alle gleich platziert sind (z. B. „Ohne Wertung“ beim Minigame-Beenden), zählen nicht.
 - Beim ersten gewerteten Minigame einer Partie sagt der Host im Chat an, dass die Hausregel aktiv ist. Jedes Trost-Item wird ebenfalls angesagt.
 - Die Statistik beginnt bei jedem Brettstart neu.
+
+### Geschenke verteilen: Items, Schlüssel, Pokale (Hausregel, Standard: aus)
+Der Host kann auf dem Brett Items, Schlüssel und Pokale an Spieler und Bots verteilen, z. B. allen eine Shotgun. Mitspieler brauchen keine Mod, das Mod-Menü ist nicht nötig.
+- **F2** oder im Mod-Menü (F4, Seite Host-Tools) „Geschenke verteilen öffnen“ öffnet ein eigenes Fenster. Vorher die Hausregel einschalten (Mod-Menü oder Config).
+- Links die **Spieler** an- und abwählen (mehrere möglich, dazu „Alle“ und „Keine“), rechts das **Geschenk** wählen: Schlüssel, Pokale oder eines der Items, die in den Lobby-Regeln aktiv sind, mit den Icons des Spiels. Unten **Anzahl** pro Spieler (Items 1–5, Schlüssel 5–100 in 5er-Schritten, Pokale 1–3) und **Geben**. Das Fenster bleibt danach offen.
+- Maus oder Tastatur: Pfeile bewegen, Tab wechselt zwischen Spielern und Geschenken, Leertaste wählt Spieler an/ab, + / - Anzahl, Enter gibt, Esc oder F2 schließt. Controller: Steuerkreuz, A Spieler an/ab, LB/RB Anzahl, X geben, B schließen.
+- Solange das Fenster offen ist, bekommt das Spiel keine Eingaben. Beginnt ein Minigame, schließt es sich von selbst.
+- Jede Vergabe wird in einer Zeile im Chat angesagt, z. B. „Host gibt Anna, Ben: Shotgun“ oder „Host gibt Anna: 10 Schlüssel“.
+- Erreicht jemand durch einen Pokal die nötige Zahl zum Sieg, beendet das Spiel die Partie selbst: nach dem nächsten Landen auf einem Feld, spätestens am Rundenende.
+- So vergebene Schlüssel zählen in der Statistik des Spiels als gesammelt, also auch für den Pokal „meiste Schlüssel“ am Partieende.
+- Geht nur auf dem Brett, nicht im Minigame oder auf dem Ergebnisbildschirm.
+- Team-Modus: Das Geschenk landet im gemeinsamen Vorrat, einmal pro Team, auch wenn mehrere Mitglieder gewählt sind.
+- Mehr als 255 Stück pro Item, 255 Pokale oder 32767 Schlüssel kann das Spiel nicht speichern. Was nicht passt, wird nicht vergeben und dem Host gemeldet.
+- Die Icons liest die Mod nur aus dem laufenden Spiel. Sie enthält keine Spielbilder und speichert keine.
 
 ### Spielstand speichern und sichern (Standard: an)
 Ändert nichts am Spielverlauf, nur an der Sicherung. Nur beim Host.
@@ -59,6 +75,8 @@ Alle Einstellungen gibt es auch im Mod-Menü (F4). Die Namen in der Datei sind e
 
 Abschnitt `[ConsolationItems]` (Trost-Items):
 `Enabled` (false), `Window` (5), `MinTimesAtBottom` (3), `BottomPlaces` (2), `Cooldown` (3), `Items` (`BoxingGlove, HealthKit, Magnet, BeeHive, Eggplant`).
+
+Abschnitt `[GiveItems]` (Geschenke verteilen): `Enabled` (false), `Key` (F2).
 
 Abschnitt `[Saving]` (Speichern): `Key` (leer = nur über das Mod-Menü), `TurnSaves` (20, 0 = Spiel-Standard), `Backup` (true), `BackupFolder` (leer = Standard), `BackupsKept` (50), `BackupMaxAgeDays` (30).
 

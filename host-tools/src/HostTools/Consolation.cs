@@ -89,8 +89,8 @@ namespace HostTools
             if (_rulesAnnounced)
                 return;
             _rulesAnnounced = true;
-            Chat.Announce(Announcements.RulesActive(
-                $"Trost-Items (wer in den letzten {Settings.Window} Minigames {Settings.MinBadResults}× hinten lag, bekommt eins)"));
+            bool en = MenuBridge.English;
+            Chat.Announce(Announcements.RulesActive(Announcements.ConsolationRule(Settings.Window, Settings.MinBadResults, en), en));
         }
 
         /// <summary>New match → reset the statistics.</summary>
@@ -128,7 +128,7 @@ namespace HostTools
                         continue;
                     r.itemIDs[i] = (byte)item;
                     Players.MarkGiven(key);
-                    Chat.Announce(Announcements.Consolation(r.players[i].Name, ItemName(item), Players.BadCount(key), Players.Played(key)));
+                    Chat.Announce(Announcements.Consolation(r.players[i].Name, ItemName(item), Players.BadCount(key), Players.Played(key), MenuBridge.English));
                 }
             }
             catch (Exception e)
@@ -170,7 +170,7 @@ namespace HostTools
                     string who = r.teams[t].TeamName;
                     if (string.IsNullOrEmpty(who))
                         who = "Team " + string.Join(", ", r.teams[t].GetTeamMembers().Select(p => p.Name));
-                    Chat.Announce(Announcements.Consolation(who, ItemName(item), Teams.BadCount(key), Teams.Played(key)));
+                    Chat.Announce(Announcements.Consolation(who, ItemName(item), Teams.BadCount(key), Teams.Played(key), MenuBridge.English));
                 }
             }
             catch (Exception e)

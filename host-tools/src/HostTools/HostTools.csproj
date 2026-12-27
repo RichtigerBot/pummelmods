@@ -4,7 +4,7 @@
     <TargetFramework>net472</TargetFramework>
     <AssemblyName>HostTools</AssemblyName>
     <RootNamespace>HostTools</RootNamespace>
-    <Version>0.4.0</Version>
+    <Version>0.5.2</Version>
     <BepInExPluginGuid>hosttools.pummelparty</BepInExPluginGuid>
     <BepInExPluginName>Host Tools (Pummel Party)</BepInExPluginName>
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>

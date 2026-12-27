@@ -3,7 +3,7 @@ using ZP.Net;
 
 namespace HostTools
 {
-    /// <summary>Host announcements in the game chat, visible to everyone (other players need no mod). Texts are German.</summary>
+    /// <summary>Host announcements in the game chat, visible to everyone (other players need no mod). Texts are in the language of the host.</summary>
     internal static class Chat
     {
         /// <summary>Only show in the own chat (e.g. hints for the host), nothing goes over the network.</summary>

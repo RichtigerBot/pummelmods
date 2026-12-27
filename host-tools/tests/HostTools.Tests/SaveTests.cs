@@ -70,7 +70,7 @@ public class SaveRequestTests
     public void Queue_and_force_on_save()
     {
         var r = new SaveRequest();
-        Assert.Equal(SaveRequest.HintQueued, r.Press(true, true));
+        Assert.Equal(SaveHint.Queued, r.Press(true, true));
         Assert.True(r.Pending);
         Assert.True(r.OnGameSave(gameWantsDisk: false, out bool manual));
         Assert.True(manual);
@@ -92,22 +92,34 @@ public class SaveRequestTests
     {
         var r = new SaveRequest();
         r.Press(true, true);
-        Assert.Equal(SaveRequest.HintAlreadyQueued, r.Press(true, true));
+        Assert.Equal(SaveHint.AlreadyQueued, r.Press(true, true));
     }
 
     [Fact]
     public void Not_host_or_no_board()
     {
         var r = new SaveRequest();
-        Assert.Equal(SaveRequest.HintNotHost, r.Press(false, true));
-        Assert.Equal(SaveRequest.HintNoBoard, r.Press(true, false));
+        Assert.Equal(SaveHint.NotHost, r.Press(false, true));
+        Assert.Equal(SaveHint.NoBoard, r.Press(true, false));
         Assert.False(r.Pending);
     }
 
     [Fact]
     public void Message_only_on_manual_save()
     {
-        Assert.Equal("Spielstand gespeichert (Zug 3).", SaveRequest.Saved(2, true));
-        Assert.Null(SaveRequest.Saved(2, false));
+        Assert.Equal("Spielstand gespeichert (Zug 3).", SaveRequest.Saved(2, true, false));
+        Assert.Null(SaveRequest.Saved(2, false, false));
+        Assert.Equal("Game saved (turn 3).", SaveRequest.Saved(2, true, true));
+    }
+
+    [Theory]
+    [InlineData(SaveHint.Queued, "Spielstand wird zu Beginn des nächsten Zugs gespeichert.", "The game will be saved at the start of the next turn.")]
+    [InlineData(SaveHint.AlreadyQueued, "Speichern ist schon vorgemerkt.", "Saving is already queued.")]
+    [InlineData(SaveHint.NotHost, "Nur der Host kann speichern.", "Only the host can save.")]
+    [InlineData(SaveHint.NoBoard, "Speichern geht nur während einer Brett-Partie.", "Saving only works during a board match.")]
+    public void Hint_text_in_both_languages(SaveHint hint, string de, string en)
+    {
+        Assert.Equal(de, SaveRequest.Text(hint, false));
+        Assert.Equal(en, SaveRequest.Text(hint, true));
     }
 }

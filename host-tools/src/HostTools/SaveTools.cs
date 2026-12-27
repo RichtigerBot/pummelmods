@@ -70,16 +70,17 @@ namespace HostTools
         /// <summary>Request a save (key or mod menu). Hint in the chat and, if present, in the mod menu.</summary>
         public static void Press()
         {
-            string hint = Request.Press(NetSystem.IsServer, OnBoard);
+            SaveHint result = Request.Press(NetSystem.IsServer, OnBoard);
+            string hint = SaveRequest.Text(result, MenuBridge.English);
             Plugin.Log.LogInfo("Save: " + hint);
             Chat.Local(hint);
-            MenuBridge.Toast(hint);
+            MenuBridge.Notify(hint, result == SaveHint.Queued ? "ok" : "warn");
         }
 
         /// <summary>For the mod menu: why saving is not possible right now, otherwise null.</summary>
         public static string BlockedReason(bool english) =>
-            !NetSystem.IsServer ? (english ? "Only the host can save." : SaveRequest.HintNotHost)
-            : !OnBoard ? (english ? "Saving only works during a board match." : SaveRequest.HintNoBoard)
+            !NetSystem.IsServer ? SaveRequest.Text(SaveHint.NotHost, english)
+            : !OnBoard ? SaveRequest.Text(SaveHint.NoBoard, english)
             : null;
 
         [HarmonyPostfix, HarmonyPatch(typeof(GameBoardController), nameof(GameBoardController.Start))]
@@ -111,7 +112,7 @@ namespace HostTools
                     return;
                 int turn = __instance.CurTurnNum;
                 if (__state)
-                    Chat.Announce(SaveRequest.Saved(turn, manual: true));
+                    Chat.Announce(SaveRequest.Saved(turn, manual: true, MenuBridge.English));
                 if (_backup.Value)
                     Backup(turn);
             }

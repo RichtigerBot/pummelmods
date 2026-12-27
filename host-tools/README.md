@@ -6,13 +6,13 @@ BepInEx 5 mod with tools for the **host** and the group. Every feature can be sw
 
 > ⚠️ **Exception: looking around while spectating (Freedom to roam).** This feature runs on your own computer. **Every player who wants to use it has to install the mod.** For everything else, the mod on the host is enough.
 
-In-game texts (chat announcements, hints) are German; the mod menu shows English or German.
+All in-game texts, including the chat announcements, are English or German. They follow the language of the mod menu, without it that of the game (German, otherwise English). Everyone sees the chat announcements in the language of the host.
 
 ## Features
 
 ### End a minigame (host only; up to 0.1.1 the separate mod "Minigame Skip")
 The host can end a running minigame early, e.g. when it is stuck. After that the game continues normally (results screen, rewards, next round). The mod uses the same way as the game's built-in "Skip minigame" button. The other players do not need a mod for this.
-- **F3** (host only, during countdown or play) opens the Host Tools page in the mod menu; without the mod menu its own choice:
+- **F3** (host only, during countdown or play) opens a small choice (the same buttons are also on the Host Tools page in the mod menu, F4):
   - **1** – Score current standings: the game's regular scoring at the moment of ending. In survival minigames the players still alive get the top score.
   - **2** – No scoring: everyone shares 1st place and gets its reward. The minigame does not count for consolation items.
   - **F3** again – cancel. The choice closes by itself after 15 s.
@@ -29,6 +29,20 @@ Whoever was often near the bottom in the last minigames of the current match get
 - Minigames in which everyone is placed the same (e.g. "no scoring" when ending a minigame) do not count.
 - At the first scored minigame of a match, the host announces in the chat that the house rule is active. Every consolation item is announced as well.
 - The statistics start over with every board start.
+
+### Give gifts: items, keys, trophies (house rule, default: off)
+On the board the host can give items, keys and trophies to players and bots, e.g. a shotgun to everyone. The other players do not need a mod, and the mod menu is not required.
+- **F2** or `Open "Give gifts"` in the mod menu (F4, Host Tools page) opens a separate window. Switch the house rule on first (mod menu or config).
+- Tick the **players** on the left (several at once, plus "All" and "None"), choose the **gift** on the right: keys, trophies or one of the items enabled in the lobby rules, with the game's own icons. At the bottom: **Amount** per player (items 1–5, keys 5–100 in steps of 5, trophies 1–3) and **Give**. The window stays open afterwards.
+- Mouse or keyboard: arrows move, Tab switches between players and gifts, Space ticks a player, + / - amount, Enter gives, Esc or F2 closes. Controller: d-pad, A ticks a player, LB/RB amount, X gives, B closes.
+- The game gets no input while the window is open. It closes by itself when a minigame starts.
+- Every grant is announced in one chat line, e.g. "Host gives Anna, Ben: Shotgun" or "Host gives Anna: 10 keys".
+- If a trophy reaches the number needed to win, the game ends the match itself: after the next landing on a space, at the latest at the end of the round.
+- Keys given this way count as collected keys in the game's own statistics, so also for the end-of-match trophy "most keys gained".
+- Works only on the board, not in a minigame or on the results screen.
+- Team mode: the gift goes to the team's shared stock, once per team even if several members are ticked.
+- The game cannot store more than 255 of one item, 255 trophies or 32767 keys. What does not fit is not given and the host is told.
+- The icons are only read from the running game. The mod contains no game images and saves none.
 
 ### Save the game and keep backups (default: on)
 Changes nothing in the game flow, only how it is saved. Host only.
@@ -60,6 +74,8 @@ Up to 0.4.0 the section and key names were German; they are renamed once on firs
 
 Section `[ConsolationItems]`:
 `Enabled` (false), `Window` (5), `MinTimesAtBottom` (3), `BottomPlaces` (2), `Cooldown` (3), `Items` (`BoxingGlove, HealthKit, Magnet, BeeHive, Eggplant`).
+
+Section `[GiveItems]` (give gifts): `Enabled` (false), `Key` (F2).
 
 Section `[Saving]`: `Key` (empty = mod menu only), `TurnSaves` (20, 0 = game default), `Backup` (true), `BackupFolder` (empty = default), `BackupsKept` (50), `BackupMaxAgeDays` (30).
 

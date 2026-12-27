@@ -25,6 +25,8 @@ namespace HostTools
         private static readonly SkipFlow Flow = new SkipFlow();
         private static MinigameController _lastMinigame;
         private static GUIStyle _box;
+        private static bool _inMenuStyle;    // choice and hints are shown by the mod menu, not here
+        private static float _hintShownUntil; // hint already passed on to the mod menu
         private static bool _checkedOldMod;
         private static bool _oldModLoaded;
 
@@ -36,9 +38,9 @@ namespace HostTools
             SkipConfigMigration.OldValues old = ReadOldConfig(cfg);
             const string s = SkipConfigMigration.Section;
             _hotkey = cfg.Bind(s, "Key", new KeyboardShortcut(KeyCode.F3),
-                MenuText.Desc("Host: Öffnet während eines Minigames die Auswahl zum vorzeitigen Beenden (mit Mod-Menü: dessen Seite Host-Tools). Nochmal drücken = abbrechen.",
+                MenuText.Desc("Host: Öffnet während eines Minigames die Auswahl zum vorzeitigen Beenden. Nochmal drücken = abbrechen.",
                     "Taste: Minigame beenden", "Key: end minigame",
-                    "Host: opens the choice to end the running minigame early (with the mod menu: its Host Tools page). Press again = cancel.",
+                    "Host: opens the choice to end the running minigame early. Press again = cancel.",
                     "Minigame beenden", "End minigame"));
             _pauseMenuForAll = cfg.Bind(s, "PauseMenuButtonForAll", true,
                 MenuText.Desc("Den eingebauten Knopf „Minigame überspringen“ im Pausemenü für alle Minigames zeigen (das Spiel zeigt ihn sonst nur bei Workshop-Minigames). Wertung dort: Zwischenstand.",
@@ -121,19 +123,9 @@ namespace HostTools
             float now = Time.unscaledTime;
             Flow.Tick(isHost, canSkip, now);
 
+            // Always the own small choice (1/2), also with the mod menu installed; the menu keeps its buttons.
             if (_hotkey.Value.IsDown())
-            {
-                if (MenuBridge.Available)
-                {
-                    string reason = BlockedReason(isHost, canSkip, MenuBridge.English);
-                    if (reason != null)
-                        MenuBridge.Toast(reason);
-                    else
-                        MenuBridge.Open(MyPluginInfo.PLUGIN_GUID);
-                }
-                else
-                    Flow.PressHotkey(isHost, canSkip, now);
-            }
+                Flow.PressHotkey(isHost, canSkip, now);
 
             if (Flow.IsChoosing)
             {
@@ -142,6 +134,37 @@ namespace HostTools
                 else if (Input.GetKeyDown(KeyCode.Alpha2) || Input.GetKeyDown(KeyCode.Keypad2))
                     Execute(Flow.Choose(SkipMode.NoScore, isHost, CanSkipNow(), now));
             }
+            ShowInMenuStyle();
+        }
+
+        /// <summary>Choice and hints as card and notification of the mod menu; without it <see cref="OnGUI"/> draws them.</summary>
+        private static void ShowInMenuStyle()
+        {
+            bool en = MenuBridge.English;
+            if (Flow.IsChoosing)
+                _inMenuStyle = MenuBridge.Card("end-minigame", Question(en), new[]
+                {
+                    "[1]  " + Standings(en), "[2]  " + NoScoring(en), $"-[{_hotkey.Value}]  " + CancelLabel(en),
+                }, Pressed);
+            else if (Flow.Hint != null && Flow.HintUntil != _hintShownUntil)
+            {
+                _hintShownUntil = Flow.HintUntil;
+                _inMenuStyle = MenuBridge.Notify(SkipFlow.Text(Flow.Hint.Value, en), Flow.Hint == SkipHint.Cancelled ? null : "warn", SkipFlow.HintSeconds);
+            }
+        }
+
+        private static string Question(bool en) => en ? "End minigame early?" : "Minigame vorzeitig beenden?";
+        private static string Standings(bool en) => en ? "Score current standings" : "Zwischenstand werten";
+        private static string NoScoring(bool en) => en ? "No scoring (everyone 1st)" : "Ohne Wertung (alle Platz 1)";
+        private static string CancelLabel(bool en) => en ? "Cancel" : "Abbrechen";
+
+        private static void Pressed(int button)
+        {
+            float now = Time.unscaledTime;
+            if (button == 2)
+                Flow.Cancel(now);
+            else
+                Execute(Flow.Choose(button == 0 ? SkipMode.Intermediate : SkipMode.NoScore, NetSystem.IsServer, CanSkipNow(), now));
         }
 
         /// <summary>Entries for the mod menu (Host Tools page).</summary>
@@ -154,7 +177,7 @@ namespace HostTools
             string section = en ? "End minigame" : "Minigame beenden";
             yield return new Dictionary<string, object>
             {
-                ["Kind"] = "Button", ["Section"] = section, ["Label"] = en ? "Score current standings" : "Zwischenstand werten",
+                ["Kind"] = "Button", ["Section"] = section, ["Label"] = Standings(en),
                 ["Detail"] = en
                     ? "Ends the running minigame right away. Places follow the current score, then the game continues normally. Host only."
                     : "Beendet das laufende Minigame sofort. Platzierung nach dem aktuellen Punktestand, danach geht es normal weiter. Nur Host.",
@@ -162,15 +185,15 @@ namespace HostTools
             };
             yield return new Dictionary<string, object>
             {
-                ["Kind"] = "Button", ["Section"] = section, ["Label"] = en ? "No scoring (everyone 1st)" : "Ohne Wertung (alle Platz 1)",
+                ["Kind"] = "Button", ["Section"] = section, ["Label"] = NoScoring(en),
                 ["Detail"] = en ? "Ends the running minigame right away, everyone gets 1st place. Host only." : "Beendet das laufende Minigame sofort, alle bekommen Platz 1. Nur Host.",
                 ["Key"] = key, ["Blocked"] = blocked, ["Run"] = (Action)(() => RunFromMenu(SkipMode.NoScore)),
             };
         }
 
         private static string BlockedReason(bool isHost, bool canSkip, bool english = false) =>
-            !isHost ? (english ? "Only the host can end a minigame." : "Nur der Host kann ein Minigame beenden.")
-            : !canSkip ? (english ? "No minigame is running that could be ended." : "Gerade läuft kein Minigame, das sich beenden lässt.")
+            !isHost ? SkipFlow.Text(SkipHint.NotHost, english)
+            : !canSkip ? SkipFlow.Text(SkipHint.NotRunning, english)
             : null;
 
         private static void RunFromMenu(SkipMode mode)
@@ -196,30 +219,29 @@ namespace HostTools
 
         public static void OnGUI()
         {
-            if (!Active || (!Flow.IsChoosing && Flow.Hint == null))
+            if (!Active || _inMenuStyle || (!Flow.IsChoosing && Flow.Hint == null))
                 return;
-            if (MenuBridge.Available)
-                return; // hints come through the mod menu then
             if (_box == null)
             {
                 _box = new GUIStyle(GUI.skin.box) { fontSize = 20, alignment = TextAnchor.MiddleCenter, wordWrap = true };
                 _box.normal.textColor = Color.white;
             }
+            bool en = MenuBridge.English;
             float w = 560f;
             float x = (Screen.width - w) / 2f;
             if (!Flow.IsChoosing)
             {
-                GUI.Box(new Rect(x, 40f, w, 50f), Flow.Hint, _box);
+                GUI.Box(new Rect(x, 40f, w, 50f), SkipFlow.Text(Flow.Hint.Value, en), _box);
                 return;
             }
-            GUI.Box(new Rect(x, 40f, w, 190f), "Minigame vorzeitig beenden?\n\n\n\n", _box);
+            GUI.Box(new Rect(x, 40f, w, 190f), Question(en) + "\n\n\n\n", _box);
             float now = Time.unscaledTime;
             bool isHost = NetSystem.IsServer;
-            if (GUI.Button(new Rect(x + 20f, 100f, w - 40f, 36f), "[1] Zwischenstand werten"))
+            if (GUI.Button(new Rect(x + 20f, 100f, w - 40f, 36f), "[1] " + Standings(en)))
                 Execute(Flow.Choose(SkipMode.Intermediate, isHost, CanSkipNow(), now));
-            else if (GUI.Button(new Rect(x + 20f, 140f, w - 40f, 36f), "[2] Ohne Wertung (alle Platz 1)"))
+            else if (GUI.Button(new Rect(x + 20f, 140f, w - 40f, 36f), "[2] " + NoScoring(en)))
                 Execute(Flow.Choose(SkipMode.NoScore, isHost, CanSkipNow(), now));
-            else if (GUI.Button(new Rect(x + 20f, 180f, w - 40f, 36f), $"[{_hotkey.Value}] Abbrechen"))
+            else if (GUI.Button(new Rect(x + 20f, 180f, w - 40f, 36f), $"[{_hotkey.Value}] " + CancelLabel(en)))
                 Flow.Cancel(now);
         }
 

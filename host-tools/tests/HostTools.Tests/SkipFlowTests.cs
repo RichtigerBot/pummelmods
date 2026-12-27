@@ -18,7 +18,7 @@ public class SkipFlowTests
         var f = new SkipFlow();
         f.PressHotkey(isHost: false, canSkip: true, now: 0);
         Assert.False(f.IsChoosing);
-        Assert.Equal(SkipFlow.HintNotHost, f.Hint);
+        Assert.Equal(SkipHint.NotHost, f.Hint);
     }
 
     [Fact]
@@ -27,7 +27,7 @@ public class SkipFlowTests
         var f = new SkipFlow();
         f.PressHotkey(true, false, 0);
         Assert.False(f.IsChoosing);
-        Assert.Equal(SkipFlow.HintNotRunning, f.Hint);
+        Assert.Equal(SkipHint.NotRunning, f.Hint);
     }
 
     [Fact]
@@ -37,7 +37,7 @@ public class SkipFlowTests
         f.PressHotkey(true, true, 0);
         f.PressHotkey(true, true, 1);
         Assert.False(f.IsChoosing);
-        Assert.Equal(SkipFlow.HintCancelled, f.Hint);
+        Assert.Equal(SkipHint.Cancelled, f.Hint);
     }
 
     [Theory]
@@ -64,7 +64,7 @@ public class SkipFlowTests
         var f = new SkipFlow();
         f.PressHotkey(true, true, 0);
         Assert.Null(f.Choose(SkipMode.Intermediate, true, false, 1));
-        Assert.Equal(SkipFlow.HintNotRunning, f.Hint);
+        Assert.Equal(SkipHint.NotRunning, f.Hint);
     }
 
     [Fact]
@@ -105,5 +105,15 @@ public class SkipFlowTests
         f.PressHotkey(true, true, 0);
         f.Cancel(1);
         Assert.False(f.IsChoosing);
+    }
+
+    [Theory]
+    [InlineData(SkipHint.NotHost, "Nur der Host kann ein Minigame beenden.", "Only the host can end a minigame.")]
+    [InlineData(SkipHint.NotRunning, "Gerade läuft kein Minigame, das sich beenden lässt.", "No minigame is running that could be ended.")]
+    [InlineData(SkipHint.Cancelled, "Abgebrochen.", "Cancelled.")]
+    public void Hint_text_in_both_languages(SkipHint hint, string de, string en)
+    {
+        Assert.Equal(de, SkipFlow.Text(hint, false));
+        Assert.Equal(en, SkipFlow.Text(hint, true));
     }
 }
