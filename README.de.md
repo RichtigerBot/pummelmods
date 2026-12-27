@@ -4,14 +4,14 @@
 
 **Du brauchst:** Pummel Party auf Steam. Sonst nichts.
 
-**Windows, am einfachsten:** `AvatarSkins-Installieren.bat` von
+**Windows, am einfachsten:** `AvatarSkins-Install.bat` von
 **https://github.com/RichtigerBot/pummelmods/releases/latest** laden und doppelklicken. Er findet das Spiel, installiert
 alles und fragt nach dem Einladungscode der Gruppe (optional). Nochmal ausführen = aktualisieren.
 
 **Von Hand (auch Linux / Steam Deck):**
 
 1. **Herunterladen:** Die neueste Datei `AvatarSkins-PummelParty-….zip` von
-   **https://github.com/RichtigerBot/pummelmods/releases/latest** laden und entpacken.
+   **https://github.com/RichtigerBot/pummelmods/releases** laden und entpacken.
 2. **Spielordner öffnen:** In Steam Rechtsklick auf Pummel Party → *Verwalten* → *Lokale Dateien durchsuchen*.
 3. **Kopieren:** Alles aus dem Ordner `Into-the-game-folder` in den Spielordner kopieren (neben `PummelParty.exe`).
 4. **Nur Linux / Steam Deck:** In Steam Rechtsklick auf Pummel Party → *Eigenschaften* → *Startoptionen*:
@@ -30,7 +30,7 @@ umwandeln.
 **Emotes:** **G** (oder linken Stick drücken) öffnet das Emote-Rad mit Tänzen, Gesten und Spott. Dieselbe Taste oder Bewegen
 beendet das Emote. Mitspieler mit der aktuellen Mod sehen es.
 
-**Deinstallieren:** Unter Windows `AvatarSkins-Deinstallieren.bat` doppelklicken (im ZIP und auf der Release-Seite).
+**Deinstallieren:** Unter Windows `AvatarSkins-Uninstall.bat` doppelklicken (im ZIP und auf der Release-Seite).
 Sie entfernt Mod, Konverter, Config und Cache, fragt vor dem Löschen deiner eigenen Avatare und entfernt BepInEx nur, wenn
 keine andere Mod es nutzt. Von Hand: siehe `ANLEITUNG.txt`, Abschnitt „Entfernen“.
 

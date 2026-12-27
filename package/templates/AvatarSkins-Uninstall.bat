@@ -158,4 +158,4 @@ Say ''
 Say 'Fertig. Avatar Skins ist entfernt.' 'Green'
 if (Test-Path -LiteralPath $avatars) { Say "Deine Avatar-Dateien liegen weiter in: $avatars" }
 if ($removeBepInEx) { Say 'Pummel Party startet jetzt wieder ohne Mods.' }
-Say 'Neu installieren: AvatarSkins-Installieren.bat starten.'
+Say 'Neu installieren: AvatarSkins-Install.bat starten.'

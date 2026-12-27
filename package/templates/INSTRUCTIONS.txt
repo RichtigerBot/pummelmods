@@ -9,7 +9,7 @@ What is this?
 
 1. Install
 ----------
-  Windows, easiest: double-click "AvatarSkins-Installieren.bat". It finds the game, installs
+  Windows, easiest: double-click "AvatarSkins-Install.bat". It finds the game, installs
   everything (the converter too, to <game folder>\AvatarSkins-Converter) and asks for the group's
   invite code (optional, for fast loading). Run it again to update.
   If Windows warns ("Windows protected your PC"): "More info" > "Run anyway".
@@ -74,7 +74,7 @@ What is this?
 
 Uninstall
 ---------
-  Windows: double-click "AvatarSkins-Deinstallieren.bat". It removes the mod, converter, config
+  Windows: double-click "AvatarSkins-Uninstall.bat". It removes the mod, converter, config
   and cache, asks before deleting your own avatars and removes BepInEx only if no other mod
   uses it.
   By hand: delete the folders "BepInEx\plugins\AvatarSkins", "BepInEx\patchers\AvatarSkins"
