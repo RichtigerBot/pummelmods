@@ -1,7 +1,7 @@
 <# : batch portion (Avatar Skins uninstaller for Windows, double-click to run)
 @echo off
 setlocal
-title Avatar Skins - Deinstallation
+title Avatar Skins - Uninstaller
 set "AVS_SELF=%~f0"
 powershell -NoProfile -ExecutionPolicy Bypass -Command "iex ([IO.File]::ReadAllText($env:AVS_SELF))"
 echo.
@@ -11,13 +11,13 @@ exit /b
 # ---------------------------------------------------------------------------------------------------------------
 # PowerShell part (Windows PowerShell 5.1). Removes the mod, its converter, config, cache and update/perf folders.
 # Asks before deleting your own avatar files, and removes BepInEx only if no other mod uses it.
-# Test hooks: AVS_GAME_DIR (game folder), AVS_DELETE_AVATARS (j/n), AVS_REMOVE_BEPINEX (j/n).
+# Test hooks: AVS_GAME_DIR (game folder), AVS_DELETE_AVATARS (y/n), AVS_REMOVE_BEPINEX (y/n).
 # ---------------------------------------------------------------------------------------------------------------
 $ErrorActionPreference = 'Stop'
 $CfgName = 'avatarskins.pummelparty.cfg'
 
 function Say($text, $color = 'Gray') { Write-Host $text -ForegroundColor $color }
-function Fail($text) { Say ''; Say "FEHLER: $text" 'Red'; exit 1 }
+function Fail($text) { Say ''; Say "ERROR: $text" 'Red'; exit 1 }
 # Path below the game folder; 'a\b' works on Windows and (for tests) on Linux.
 function P([string]$rel) { $p = $game; foreach ($s in $rel.Split('\')) { $p = [IO.Path]::Combine($p, $s) }; return $p }
 
@@ -49,23 +49,23 @@ function Find-Game {
 
 # Yes/no question; $hook is the test answer, $default is used for Enter.
 function Ask([string]$question, [bool]$default, [string]$hook) {
-    $hint = if ($default) { '[J/n]' } else { '[j/N]' }
+    $hint = if ($default) { '[Y/n]' } else { '[y/N]' }
     while ($true) {
         $a = if ($hook) { $hook } else { Read-Host "$question $hint" }
         $a = "$a".Trim().ToLowerInvariant()
         if (-not $a) { return $default }
         if ($a -in 'j', 'ja', 'y', 'yes') { return $true }
         if ($a -in 'n', 'nein', 'no') { return $false }
-        if ($hook) { Fail "Ungueltige Testantwort: $hook" }
-        Say 'Bitte j oder n eingeben.' 'Yellow'
+        if ($hook) { Fail "Invalid test answer: $hook" }
+        Say 'Please enter y or n.' 'Yellow'
     }
 }
 
 function Remove-IfThere([string]$path) {
     if (-not (Test-Path -LiteralPath $path)) { return }
     try { Remove-Item -LiteralPath $path -Recurse -Force }
-    catch { Fail "Konnte nicht loeschen: $path ($($_.Exception.Message)). Spiel beenden und noch einmal starten." }
-    Say "  entfernt: $path"
+    catch { Fail "Could not delete: $path ($($_.Exception.Message)). Close the game and run the uninstaller again." }
+    Say "  removed: $path"
 }
 
 # Entries in a folder other than the given names (other mods' plugins or patchers).
@@ -74,28 +74,28 @@ function Others([string]$dir, [string[]]$own) {
     return @(Get-ChildItem -LiteralPath $dir -Force | Where-Object { $own -notcontains $_.Name } | ForEach-Object { $_.Name })
 }
 
-Say '=== Avatar Skins (Pummel Party): Deinstallation ===' 'Cyan'
+Say '=== Avatar Skins (Pummel Party): Uninstall ===' 'Cyan'
 Say ''
 
 # 1. game folder
 $game = Find-Game
-if (-not $game) { Say 'Pummel Party wurde nicht automatisch gefunden.' 'Yellow' }
+if (-not $game) { Say 'Pummel Party was not found automatically.' 'Yellow' }
 while (-not $game -or -not (Test-Path -LiteralPath (Join-Path $game 'PummelParty.exe'))) {
-    if ($game) { Say "PummelParty.exe nicht gefunden in: $game" 'Yellow' }
-    Say 'Steam > Rechtsklick auf Pummel Party > Verwalten > Lokale Dateien durchsuchen, dann den Pfad oben kopieren.'
-    $game = (Read-Host 'Spielordner (der Ordner mit PummelParty.exe)').Trim('"', ' ')
+    if ($game) { Say "PummelParty.exe not found in: $game" 'Yellow' }
+    Say 'Steam > right-click Pummel Party > Manage > Browse local files, then copy the path at the top.'
+    $game = (Read-Host 'Game folder (the folder with PummelParty.exe)').Trim('"', ' ')
     if ($game -like '*.exe') { $game = Split-Path -Parent $game }
 }
 $game = (Resolve-Path -LiteralPath $game).Path
-Say "Spielordner: $game"
+Say "Game folder: $game"
 
 if (-not (Test-Path -LiteralPath (P 'BepInEx\plugins\AvatarSkins')) -and -not (Test-Path -LiteralPath (P 'AvatarSkins-Converter'))) {
-    Say 'Avatar Skins ist hier nicht installiert. Es werden nur Reste gesucht.' 'Yellow'
+    Say 'Avatar Skins is not installed here. Only looking for leftovers.' 'Yellow'
 }
 
 # 2. game must be closed (the mod files are in use while it runs)
 while (Get-Process -Name 'PummelParty' -ErrorAction SilentlyContinue) {
-    Read-Host 'Pummel Party laeuft noch. Bitte das Spiel beenden und dann Enter druecken' | Out-Null
+    Read-Host 'Pummel Party is still running. Please close the game, then press Enter' | Out-Null
 }
 
 # 3. questions first, then delete
@@ -107,9 +107,9 @@ if (Test-Path -LiteralPath $avatars) {
 $deleteAvatars = $false
 Say ''
 if ($own.Count -gt 0) {
-    Say "Im Avatar-Ordner liegen $($own.Count) eigene Dateien (z. B. $($own[0].Name)):"
+    Say "The avatar folder contains $($own.Count) files of your own (e.g. $($own[0].Name)):"
     Say "  $avatars"
-    $deleteAvatars = Ask 'Eigene Avatar-Dateien auch loeschen? Bei Nein bleiben sie dort liegen' $false $env:AVS_DELETE_AVATARS
+    $deleteAvatars = Ask 'Delete your own avatar files too? If you answer no, they stay there' $false $env:AVS_DELETE_AVATARS
 }
 
 $plugins = Others (P 'BepInEx\plugins') @('AvatarSkins')
@@ -119,17 +119,17 @@ $removeBepInEx = $false
 if ($hasBepInEx) {
     if ($plugins.Count + $patchers.Count -gt 0) {
         Say ''
-        Say "BepInEx bleibt, weil es noch von anderen Mods genutzt wird: $(($plugins + $patchers) -join ', ')"
+        Say "BepInEx stays because other mods still use it: $(($plugins + $patchers) -join ', ')"
     } else {
         Say ''
-        Say 'BepInEx (der Mod-Lader) wird von keiner anderen Mod mehr genutzt.'
-        $removeBepInEx = Ask 'BepInEx auch entfernen?' $true $env:AVS_REMOVE_BEPINEX
+        Say 'No other mod uses BepInEx (the mod loader) any more.'
+        $removeBepInEx = Ask 'Remove BepInEx too?' $true $env:AVS_REMOVE_BEPINEX
     }
 }
 
 # 4. the mod and everything it created
 Say ''
-Say 'Entferne Avatar Skins ...'
+Say 'Removing Avatar Skins ...'
 foreach ($rel in 'BepInEx\plugins\AvatarSkins', 'BepInEx\patchers\AvatarSkins', 'BepInEx\AvatarSkins-update', 'BepInEx\AvatarSkins-perf',
                  "BepInEx\config\$CfgName", 'BepInEx\data\avatar-skins\cache', 'BepInEx\data\avatar-skins\PUT-VRM-FILES-HERE.txt',
                  'AvatarSkins-Converter', 'AvatarSkins-ANLEITUNG.txt', 'AvatarSkins-INSTRUCTIONS.txt') {
@@ -142,7 +142,7 @@ if ((Test-Path -LiteralPath $data) -and -not (Get-ChildItem -LiteralPath $data -
 
 # 5. BepInEx: loader files in the game folder and the BepInEx folder (kept avatars stay in BepInEx\data\avatar-skins)
 if ($removeBepInEx) {
-    Say 'Entferne BepInEx ...'
+    Say 'Removing BepInEx ...'
     foreach ($rel in 'winhttp.dll', 'doorstop_config.ini', '.doorstop_version', 'changelog.txt') { Remove-IfThere (P $rel) }
     $bep = P 'BepInEx'
     if (Test-Path -LiteralPath $bep) {
@@ -155,7 +155,7 @@ if ($removeBepInEx) {
 }
 
 Say ''
-Say 'Fertig. Avatar Skins ist entfernt.' 'Green'
-if (Test-Path -LiteralPath $avatars) { Say "Deine Avatar-Dateien liegen weiter in: $avatars" }
-if ($removeBepInEx) { Say 'Pummel Party startet jetzt wieder ohne Mods.' }
-Say 'Neu installieren: AvatarSkins-Install.bat starten.'
+Say 'Done. Avatar Skins has been removed.' 'Green'
+if (Test-Path -LiteralPath $avatars) { Say "Your avatar files are still in: $avatars" }
+if ($removeBepInEx) { Say 'Pummel Party now starts without mods again.' }
+Say 'To reinstall, run AvatarSkins-Install.bat.'
