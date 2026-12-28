@@ -7,7 +7,7 @@ Install / update
 
 The installer finds the game, asks which mods you want and copies them into the game together with BepInEx.
 Your settings (BepInEx/config) and avatars stay. Run it again = update. Pummel Party must be closed.
-The installer talks German; type the numbers of the mods to toggle them, Enter to continue.
+Type the numbers of the mods to toggle them, Enter to continue.
 
 The mods
   1. Mod Menu      One menu for all mods: F4 (controller: hold Select/Back). English and German.

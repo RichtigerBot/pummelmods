@@ -8,6 +8,7 @@ Installieren / Aktualisieren
 Der Installer findet das Spiel, fragt, welche Mods du willst, und kopiert sie samt BepInEx ins Spiel.
 Deine Einstellungen (BepInEx/config) und Avatare bleiben erhalten. Nochmal starten = aktualisieren.
 Pummel Party muss dabei geschlossen sein.
+Der Installer ist auf Englisch: Nummern eingeben waehlt Mods an oder ab, Enter macht weiter.
 
 Die Mods
   1. Mod-Menue      Ein Menue fuer alle Mods: F4 (Controller: Select/Back halten).

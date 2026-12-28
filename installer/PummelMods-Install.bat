@@ -1,7 +1,7 @@
 <# : batch portion (Pummel Party mods: installer / updater for Windows, double-click to run)
 @echo off
 setlocal
-title Pummel Party Mods - Installation
+title Pummel Party Mods - Installer
 set "PM_SELF=%~f0"
 set "PM_HERE=%~dp0"
 powershell -NoProfile -ExecutionPolicy Bypass -Command "iex ([IO.File]::ReadAllText($env:PM_SELF))"
@@ -13,7 +13,7 @@ exit /b
 # PowerShell part (Windows PowerShell 5.1). Installs or updates the chosen mods and BepInEx. Configs and avatars
 # stay untouched. Packages come from the unpacked bundle next to this file, or else as the newest release from
 # GitHub (checked by sha256). Running it again = update.
-# Test hooks: PM_GAME_DIR (game folder), PM_SELECT (e.g. "1,3" or "alle"), PM_INVITE (invite code, "-" = skip),
+# Test hooks: PM_GAME_DIR (game folder), PM_SELECT (e.g. "1,3" or "all"), PM_INVITE (invite code, "-" = skip),
 #             PM_OFFLINE=1 (never ask GitHub), PM_NO_WAIT=1 (do not wait for the game to close).
 # ---------------------------------------------------------------------------------------------------------------
 $ErrorActionPreference = 'Stop'
@@ -23,17 +23,17 @@ try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::S
 $Repo = 'RichtigerBot/pummelmods'
 # Id, name, plugin folder, release tag prefix, asset prefix, description (ASCII only: the console of PS 5.1)
 $Mods = @(
-    @{ Id = 'mod-menue'; Name = 'Mod-Menue'; Folder = 'ModMenue'; Tag = 'mod-menue-v'; Asset = 'ModMenue-PummelParty-'
-       Text = @('Ein Menue fuer alle Mods: F4 (Controller: Select/Back halten).', 'Empfohlen, sobald du mehr als eine Mod nutzt.') },
-    @{ Id = 'host-tools'; Name = 'Host-Tools (mit Freedom to roam und Minigame Skip)'; Folder = 'HostTools'; Tag = 'host-tools-v'; Asset = 'HostTools-PummelParty-'
-       Text = @('Enthaelt Freedom to roam: freie Kamera auf dem Brett, auch wenn ein anderer dran ist.', 'Dafuer braucht JEDER Mitspieler die Mod. Dazu Werkzeuge fuer den Host: Minigame beenden (F3), Spielstand speichern.') },
+    @{ Id = 'mod-menue'; Name = 'Mod Menu'; Folder = 'ModMenue'; Tag = 'mod-menue-v'; Asset = 'ModMenue-PummelParty-'
+       Text = @('One menu for all mods: F4 (controller: hold Select/Back).', 'Recommended as soon as you use more than one mod.') },
+    @{ Id = 'host-tools'; Name = 'Host Tools (with Freedom to roam and Minigame Skip)'; Folder = 'HostTools'; Tag = 'host-tools-v'; Asset = 'HostTools-PummelParty-'
+       Text = @('Contains Freedom to roam: free camera on the board, even during another player''s turn.', 'EVERY player needs the mod for this. Plus tools for the host: end a minigame (F3), save the game.') },
     @{ Id = 'avatar-skins'; Name = 'Avatar Skins'; Folder = 'AvatarSkins'; Tag = 'avatar-skins-v'; Asset = 'AvatarSkins-PummelParty-'
-       Text = @('Spieler erscheinen als eigene VRM-Avatare (nur Optik), geteilt ueber Steam.', 'Mit Konverter fuer VRChat-Avatare.') }
+       Text = @('Players appear as their own VRM avatars (visual only), shared via Steam.', 'Includes a converter for VRChat avatars.') }
 )
 $AvsCfg = 'avatarskins.pummelparty.cfg'
 
 function Say($text, $color = 'Gray') { Write-Host $text -ForegroundColor $color }
-function Fail($text) { Say ''; Say "FEHLER: $text" 'Red'; exit 1 }
+function Fail($text) { Say ''; Say "ERROR: $text" 'Red'; exit 1 }
 # Path below a folder; 'a\b' works on Windows and (for tests) on Linux.
 function Sub([string]$base, [string]$rel) { $p = $base; foreach ($s in $rel.Split('\')) { $p = [IO.Path]::Combine($p, $s) }; return $p }
 
@@ -66,7 +66,7 @@ function Find-Game {
 function Wait-GameClosed {
     if ($env:PM_NO_WAIT) { return }
     while (Get-Process -Name 'PummelParty' -ErrorAction SilentlyContinue) {
-        Read-Host 'Pummel Party laeuft noch. Bitte das Spiel beenden und dann Enter druecken' | Out-Null
+        Read-Host 'Pummel Party is still running. Please close the game, then press Enter' | Out-Null
     }
 }
 
@@ -90,11 +90,11 @@ $script:Releases = $null
 function Get-Releases {
     if ($env:PM_OFFLINE) { return @() }
     if ($null -eq $script:Releases) {
-        Say 'Frage GitHub nach den neuesten Versionen ...'
+        Say 'Checking GitHub for the latest versions ...'
         try {
             $script:Releases = @(Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases?per_page=100" -UseBasicParsing -UserAgent 'PummelMods-Installer' -Headers @{ 'Accept' = 'application/vnd.github+json' })
         } catch {
-            Say "GitHub nicht erreichbar ($($_.Exception.Message))." 'Yellow'
+            Say "Could not reach GitHub ($($_.Exception.Message))." 'Yellow'
             $script:Releases = @()
         }
     }
@@ -113,18 +113,18 @@ function Get-ReleasePackage($mod, [string]$tmp) {
         if (-not $bestVer -or $v -gt $bestVer) { $best = $a; $bestVer = $v }
     }
     if (-not $best) { return $null }
-    Say "Lade $($mod.Name) $bestVer ($([math]::Round($best.size / 1MB, 1)) MB) ..."
+    Say "Downloading $($mod.Name) $bestVer ($([math]::Round($best.size / 1MB, 1)) MB) ..."
     $zip = Join-Path $tmp $best.name
     try {
         Invoke-WebRequest -Uri $best.browser_download_url -OutFile $zip -UseBasicParsing -UserAgent 'PummelMods-Installer'
-    } catch { Fail "Download fehlgeschlagen ($($_.Exception.Message)). Noch einmal starten." }
+    } catch { Fail "Download failed ($($_.Exception.Message)). Run the installer again." }
     $hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
-    if ($hash -ne $best.digest.Substring(7).ToLowerInvariant()) { Fail "Download von $($mod.Name) beschaedigt (Pruefsumme stimmt nicht). Bitte noch einmal starten." }
+    if ($hash -ne $best.digest.Substring(7).ToLowerInvariant()) { Fail "Download of $($mod.Name) is damaged (checksum mismatch). Please run the installer again." }
     $x = Join-Path $tmp ($mod.Id + '-x')
     try { Expand-Archive -LiteralPath $zip -DestinationPath $x -Force }
-    catch { Fail "Paket $($best.name) konnte nicht entpackt werden ($($_.Exception.Message))." }
+    catch { Fail "Could not unpack package $($best.name) ($($_.Exception.Message))." }
     $dir = (Get-ChildItem -LiteralPath $x -Directory | Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName 'Into-the-game-folder') } | Select-Object -First 1).FullName
-    if (-not $dir) { Fail "Paket $($best.name) hat nicht den erwarteten Aufbau (Into-the-game-folder fehlt)." }
+    if (-not $dir) { Fail "Package $($best.name) does not have the expected layout (Into-the-game-folder is missing)." }
     return @{ Dir = $dir; Version = "$bestVer" }
 }
 
@@ -177,7 +177,7 @@ function Set-CfgValue([System.Collections.Generic.List[string]]$lines, [string]$
     }
 }
 
-# "1,3" / "1 3" / "alle" / "keine" -> list of indexes (0-based), or $null if invalid
+# "1,3" / "1 3" / "all" / "none" -> list of indexes (0-based), or $null if invalid
 function Parse-Numbers([string]$text, [int]$count) {
     $t = "$text".Trim().ToLowerInvariant()
     if ($t -in 'a', 'alle', 'all') { return @(0..($count - 1)) }
@@ -192,45 +192,45 @@ function Parse-Numbers([string]$text, [int]$count) {
     return $result
 }
 
-Say '=== Pummel Party Mods: Installation / Update ===' 'Cyan'
+Say '=== Pummel Party Mods: Install / Update ===' 'Cyan'
 Say ''
 
 # 1. game folder
 $game = Find-Game
-if (-not $game) { Say 'Pummel Party wurde nicht automatisch gefunden.' 'Yellow' }
+if (-not $game) { Say 'Pummel Party was not found automatically.' 'Yellow' }
 while (-not $game -or -not (Test-Path -LiteralPath (Join-Path $game 'PummelParty.exe'))) {
-    if ($game) { Say "PummelParty.exe nicht gefunden in: $game" 'Yellow' }
-    Say 'Steam > Rechtsklick auf Pummel Party > Verwalten > Lokale Dateien durchsuchen, dann den Pfad oben kopieren.'
-    $game = (Read-Host 'Spielordner (der Ordner mit PummelParty.exe)').Trim('"', ' ')
+    if ($game) { Say "PummelParty.exe not found in: $game" 'Yellow' }
+    Say 'Steam > right-click Pummel Party > Manage > Browse local files, then copy the path at the top.'
+    $game = (Read-Host 'Game folder (the folder with PummelParty.exe)').Trim('"', ' ')
     if ($game -like '*.exe') { $game = Split-Path -Parent $game }
 }
 $game = (Resolve-Path -LiteralPath $game).Path
-Say "Spielordner: $game"
+Say "Game folder: $game"
 Say ''
 
 # 2. choose mods: all are preselected; installed ones are marked
 $chosen = @()
 for ($i = 0; $i -lt $Mods.Count; $i++) { $chosen += $true }
 while ($true) {
-    Say 'Welche Mods sollen installiert bzw. aktualisiert werden?' 'Cyan'
+    Say 'Which mods do you want to install or update?' 'Cyan'
     for ($i = 0; $i -lt $Mods.Count; $i++) {
         $m = $Mods[$i]
         $mark = if ($chosen[$i]) { '[x]' } else { '[ ]' }
-        $have = if (Test-Path -LiteralPath (Sub $game "BepInEx\plugins\$($m.Folder)")) { '  (schon installiert)' } else { '' }
+        $have = if (Test-Path -LiteralPath (Sub $game "BepInEx\plugins\$($m.Folder)")) { '  (already installed)' } else { '' }
         Say ("  {0} {1}. {2}{3}" -f $mark, ($i + 1), $m.Name, $have) $(if ($chosen[$i]) { 'White' } else { 'DarkGray' })
         foreach ($line in $m.Text) { Say "          $line" }
     }
     Say ''
     if ($env:PM_SELECT) {
         $sel = Parse-Numbers $env:PM_SELECT $Mods.Count
-        if ($null -eq $sel) { Fail "Ungueltige Testauswahl: $($env:PM_SELECT)" }
+        if ($null -eq $sel) { Fail "Invalid test selection: $($env:PM_SELECT)" }
         for ($i = 0; $i -lt $Mods.Count; $i++) { $chosen[$i] = $sel -contains $i }
         break
     }
-    $a = Read-Host 'Enter = so installieren. Oder Nummern zum An-/Abwaehlen eingeben (z. B. 2 4)'
+    $a = Read-Host 'Enter = install as shown. Or type numbers to toggle mods (e.g. 1 3)'
     if (-not "$a".Trim()) { break }
     $sel = Parse-Numbers $a $Mods.Count
-    if ($null -eq $sel) { Say "Bitte Nummern von 1 bis $($Mods.Count) eingeben." 'Yellow'; Say ''; continue }
+    if ($null -eq $sel) { Say "Please enter numbers from 1 to $($Mods.Count)." 'Yellow'; Say ''; continue }
     if ("$a".Trim().ToLowerInvariant() -in 'a', 'alle', 'all', 'k', 'keine', 'none') {
         for ($i = 0; $i -lt $Mods.Count; $i++) { $chosen[$i] = $sel -contains $i }
     } else {
@@ -240,7 +240,7 @@ while ($true) {
 }
 $selected = @()
 for ($i = 0; $i -lt $Mods.Count; $i++) { if ($chosen[$i]) { $selected += $Mods[$i] } }
-if ($selected.Count -eq 0) { Say 'Nichts ausgewaehlt, nichts geaendert.'; exit 0 }
+if ($selected.Count -eq 0) { Say 'Nothing selected, nothing changed.'; exit 0 }
 
 Wait-GameClosed
 
@@ -252,10 +252,10 @@ try {
     foreach ($m in $selected) {
         Say ''
         $pkg = Find-LocalPackage $m
-        if ($pkg) { Say "$($m.Name) $($pkg.Version) aus dem Paket neben dem Installer" }
+        if ($pkg) { Say "$($m.Name) $($pkg.Version) from the package next to the installer" }
         else { $pkg = Get-ReleasePackage $m $tmp }
         if (-not $pkg) {
-            Say "$($m.Name): keine Version gefunden (weder im Paket noch auf GitHub). Uebersprungen." 'Yellow'
+            Say "$($m.Name): no version found (neither in the package nor on GitHub). Skipped." 'Yellow'
             $missing += $m.Name
             continue
         }
@@ -263,14 +263,14 @@ try {
         try {
             Get-ChildItem -LiteralPath (Join-Path $pkg.Dir 'Into-the-game-folder') -Force | Copy-Item -Destination $game -Recurse -Force
         } catch {
-            Fail "Kopieren fehlgeschlagen ($($_.Exception.Message)). Spiel und Steam-Downloads beenden und noch einmal starten."
+            Fail "Copying failed ($($_.Exception.Message)). Close the game, stop Steam downloads and run the installer again."
         }
         $dll = Sub $game "BepInEx\plugins\$($m.Folder)\$($m.Folder).dll"
-        if (-not (Test-Path -LiteralPath $dll)) { Fail "Nach dem Kopieren fehlt $dll." }
+        if (-not (Test-Path -LiteralPath $dll)) { Fail "$dll is missing after copying." }
         if ($m.Id -eq 'host-tools') {
             # Minigame Skip is part of Host Tools since 0.4.0: remove the old separate mod (Host Tools takes over its settings)
             $old = Sub $game 'BepInEx\plugins\MinigameSkip'
-            if (Test-Path -LiteralPath $old) { Remove-Item -LiteralPath $old -Recurse -Force; Say 'Alte Einzel-Mod Minigame Skip entfernt (jetzt in Host-Tools).' }
+            if (Test-Path -LiteralPath $old) { Remove-Item -LiteralPath $old -Recurse -Force; Say 'Removed the old separate mod Minigame Skip (now part of Host Tools).' }
         }
 
         if ($m.Id -eq 'avatar-skins') {
@@ -290,7 +290,7 @@ try {
                 if (Test-Path -LiteralPath $p) { Copy-Item -LiteralPath $p -Destination (Join-Path $game "AvatarSkins-$f") -Force }
             }
         }
-        Say "Installiert: $($m.Name) $($pkg.Version)" 'Green'
+        Say "Installed: $($m.Name) $($pkg.Version)" 'Green'
         $done += $m
     }
 } finally {
@@ -308,32 +308,32 @@ if ($done | Where-Object { $_.Id -eq 'avatar-skins' }) {
     $haveToken = Get-CfgValue $lines 'Sync' 'SourceToken'
     Say ''
     if ($haveUrl -and $haveToken) {
-        Say "Avatar Skins: Gruppenserver ist schon eingerichtet: $haveUrl"
-        $prompt = 'Neuen Einladungscode einfuegen (Rechtsklick) oder Enter zum Behalten'
+        Say "Avatar Skins: the group server is already set up: $haveUrl"
+        $prompt = 'Paste a new invite code (right-click) or press Enter to keep it'
     } else {
-        Say 'Avatar Skins: Mit dem Einladungscode (von dem, der den Server betreibt) laden Avatare viel schneller.'
-        $prompt = 'Einladungscode einfuegen (Rechtsklick) oder Enter zum Ueberspringen'
+        Say 'Avatar Skins: avatars load much faster with the invite code (from whoever runs the server).'
+        $prompt = 'Paste the invite code (right-click) or press Enter to skip'
     }
     while ($true) {
         $code = if ($env:PM_INVITE) { $env:PM_INVITE.TrimStart('-') } else { Read-Host $prompt }
-        if (-not $code -or -not $code.Trim()) { Say 'Gruppenserver unveraendert.'; break }
+        if (-not $code -or -not $code.Trim()) { Say 'Group server unchanged.'; break }
         $inv = Decode-Invite $code
         if ($inv) {
             Set-CfgValue $lines 'Sync' 'SourceUrl' $inv.Url
             Set-CfgValue $lines 'Sync' 'SourceToken' $inv.Token
             [IO.File]::WriteAllLines($cfg, $lines.ToArray(), (New-Object Text.UTF8Encoding $false))
-            Say "Gruppenserver eingetragen: $($inv.Url)" 'Green'
+            Say "Group server saved: $($inv.Url)" 'Green'
             break
         }
-        Say 'Das ist kein gueltiger Einladungscode (er beginnt mit AVS1-).' 'Yellow'
+        Say 'This is not a valid invite code (it starts with AVS1-).' 'Yellow'
         if ($env:PM_INVITE) { exit 1 }
     }
 }
 
 Say ''
 if ($done.Count -gt 0) {
-    Say ('Fertig: ' + (($done | ForEach-Object { $_.Name }) -join ', ')) 'Cyan'
-    if ($done | Where-Object { $_.Id -eq 'mod-menue' }) { Say 'Im Spiel oeffnet F4 das Mod-Menue mit allen Einstellungen.' }
-    if ($done | Where-Object { $_.Id -eq 'host-tools' }) { Say 'Freedom to roam funktioniert nur, wenn alle Mitspieler Host-Tools installiert haben.' 'Yellow' }
+    Say ('Done: ' + (($done | ForEach-Object { $_.Name }) -join ', ')) 'Cyan'
+    if ($done | Where-Object { $_.Id -eq 'mod-menue' }) { Say 'In the game, F4 opens the Mod Menu with all settings.' }
+    if ($done | Where-Object { $_.Id -eq 'host-tools' }) { Say 'Freedom to roam only works if all players have Host Tools installed.' 'Yellow' }
 }
-if ($missing.Count -gt 0) { Say ('Nicht installiert: ' + ($missing -join ', ')) 'Yellow'; exit 2 }
+if ($missing.Count -gt 0) { Say ('Not installed: ' + ($missing -join ', ')) 'Yellow'; exit 2 }
